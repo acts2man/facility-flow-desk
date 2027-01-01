@@ -1340,7 +1340,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - **Protected email (Paubox; sending part, 2026-12-31, migration `20270104073500`).** `crm-send-messages` sends an email through
   the Paubox Email API instead of Resend when it must be protected. Rules: `_shared/pauboxMail.ts`, browser twin
   `src/lib/secureEmail.js`. Switch `app_config 'secure_email_mode'`: `off` (also when missing), `test` (protected when somebody
-  ticks **Protected**, a box only executives see; seeded value), `on` (box for everyone, and any Anthem address on To / CC / BCC is always
+  ticks **Protected**, a box only executives see; seeded value), `on` (box for everyone, and any Anthem or CHCA clinic address (`ALWAYS_PROTECTED_DOMAINS`) on To / CC / BCC is always
   protected). A conversation with a message to or from `@secure.sacseniorcarecrm.com` stays protected. The email goes out from the
   same name at `secure.sacseniorcarecrm.com` with Reply-To there, and our own inboxes on To / CC / BCC are swapped for their secure
   address. **It fails closed:** no key (`PAUBOX_API_KEY` function secret), a company inbox (no secure address yet), a file outside our storage or

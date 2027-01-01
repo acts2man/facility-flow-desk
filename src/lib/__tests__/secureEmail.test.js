@@ -6,7 +6,7 @@ import * as server from "../../../supabase/functions/_shared/pauboxMail.ts";
 import { buildDraftPayload } from "@/lib/communicationDrafts";
 
 const ADDRESSES = [
-  "a@anthem.com", "A <a@Email.Anthem.com>", "b@elevancehealth.com", "c@carelon.com", "d@wellpoint.com",
+  "a@anthem.com", "A <a@Email.Anthem.com>", "b@elevancehealth.com", "c@carelon.com", "d@wellpoint.com", "e@chcahealth.org",
   "a@notanthem.com", "a@anthem.com.evil.test", "x@example.test", "", null,
   "billing@inbox.sacseniorcarecrm.com", "Billing <Billing@sacseniorcarecrm.com>", "billing@secure.sacseniorcarecrm.com",
   "office@company.test", "x@evil-sacseniorcarecrm.com",
@@ -27,6 +27,7 @@ describe("browser and server agree", () => {
   });
   it("matches what is expected of a few", () => {
     expect(server.isAlwaysProtected("a@email.anthem.com")).toBe(true);
+    expect(server.isAlwaysProtected("a@chcahealth.org")).toBe(true);
     expect(server.isAlwaysProtected("a@notanthem.com")).toBe(false);
     expect(server.secureTwin("Billing <billing@inbox.sacseniorcarecrm.com>")).toBe("billing@secure.sacseniorcarecrm.com");
     expect(server.secureTwin("office@company.test")).toBe(null);
