@@ -7,7 +7,7 @@
 // RecordPaymentDialog.render.test.jsx. useQuery is replaced so the test can see
 // every query's options and hand the page fixed rows; useAuth is replaced so
 // the functional role is whatever the case says.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
 
@@ -72,10 +72,14 @@ vi.mock("@tanstack/react-query", async (orig) => {
 
 const { default: CashNotDepositedReport } = await import("@/pages/CashNotDepositedReport");
 
-// The page opens on "this year so far"; the fixture rows are from March 2026.
-vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T19:00:00Z") });
-
-beforeEach(() => { state.queries = []; state.fetchCalls = 0; });
+// The page defaults its date range to the current year, and the fixture rows are
+// dated in 2026, so pin the clock inside 2026 or this fails every January.
+beforeEach(() => {
+  state.queries = []; state.fetchCalls = 0;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
+});
+afterEach(() => { vi.useRealTimers(); });
 
 const BLOCKED = ["office_manager", "accounting_manager", "resident_services_coordinator",
   "compliance_manager", "placement_agent", "home_director", "caregiver", "it_department", null];
