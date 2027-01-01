@@ -12,14 +12,14 @@
 //      says; a live send is refused until the owner switches live sending on.
 //   5. TEST MODE - owner only; goes to the owner's own login email and nowhere else (no CC, not the alias address), and
 //      is recorded as a test.
-//   6. ORDER - the database dry run happens BEFORE Resend and the real record AFTER; a refused dry run sends nothing.
+//   6. ORDER - the database dry run happens BEFORE the email and the real record AFTER; a refused dry run sends nothing.
 //   7. RESEND needs an explicit confirmation; stage, document, size and note limits refuse before anything is sent.
 //
-// NOT proven here: real Auth, real Storage, real Resend, the deployed bundle, the SQL itself.
+// NOT proven here: real Auth, real Storage, real Paubox, the deployed bundle, the SQL itself.
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import {
-  h, resetHarness, fakeFetch, loginsFor, resendCalls, SpyRequest,
+  h, resetHarness, fakeFetch, loginsFor, mailCalls, resendCalls, SpyRequest,
   SERVICE_KEY, ANON_KEY, USER, OWN, SUPABASE_URL, ALIAS_EMAIL,
 } from "./helpers/wrapPacketHarness.ts";
 import {
@@ -61,7 +61,8 @@ vi.mock("jsr:@supabase/supabase-js@2", async () => {
           if (released) rpcState.locks.delete(args.p_lead_id);
           return { data: { ok: true, released }, error: null };
         }
-        rpcState.calls.push({ name, args, sentBefore: hh.resendCalls().length });
+        if (name.startsWith("protected_email_")) return hh.protectedEmailRpc(name, args);
+        rpcState.calls.push({ name, args, sentBefore: hh.mailCalls().length });
         const err = args.p_dry_run ? rpcState.dryError : rpcState.realError;
         if (err) return { data: null, error: err };
         return { data: args.p_dry_run ? { ok: true, dry_run: true } : { ok: true, log_id: "log-1", stamped: true }, error: null };
@@ -70,55 +71,28 @@ vi.mock("jsr:@supabase/supabase-js@2", async () => {
   };
 });
 
-// A fake Resend that follows Resend's documented Idempotency-Key rules (resend.com/docs/dashboard/emails/idempotency-keys):
-//   - the first request with a key is delivered and stored;
-//   - the same key with the same body replays the stored answer (nothing new is delivered);
-//   - the same key with a CHANGED body -> 409 invalid_idempotent_request;
-//   - a request that fails is not stored.
-// `varyTokens` makes every attempt's signed attachment link differ, as it does live (Storage signs a fresh link each time).
-const resend = (() => {
+// A fake Paubox: every accepted email is delivered (Paubox has no retry key, so nothing there stops a second one).
+const paubox = (() => {
   const base = fakeFetch();
-  const st = {
-    delivered: [] as { id: string; key: string | null; body: any }[],
-    byKey: new Map<string, { id: string; payload: string }>(),
-    headers: [] as Record<string, string>[],
-    delayMs: 0,
-    varyTokens: false,
-    nonce: 0,
-    force409: null as null | "invalid_idempotent_request" | "concurrent_idempotent_requests",
-  };
-  const isResend = (url: unknown, init: any) =>
-    String(url).startsWith("https://api.resend.com/") && String(init?.method ?? "GET").toUpperCase() === "POST";
+  const st = { delivered: [] as { id: string; body: any }[], delayMs: 0, loseAnswer: false };
   const fetchImpl = async (url: any, init: any = {}) => {
-    if (!isResend(url, init)) return base(url, init);
-    const baseResp = await base(url, init);                 // keeps h.fetches / resendCalls() working
-    st.headers.push({ ...(init.headers ?? {}) });
+    const answer = await base(url, init);                   // keeps h.fetches / mailCalls() working
+    if (String(init?.method ?? "GET").toUpperCase() !== "POST") return answer;
+    const body = mailCalls().at(-1)!.body;
     if (st.delayMs) await new Promise((r) => setTimeout(r, st.delayMs));
-    if (h.resendStatus !== 200) return baseResp;             // a failed request is not stored
-    if (st.force409) return new Response(JSON.stringify({ name: st.force409, message: "x" }), { status: 409 });
-    const key: string | null = init.headers?.["Idempotency-Key"] ?? null;
-    const raw = String(init.body ?? "");
-    const payload = st.varyTokens ? raw.replace(/token=[^"&]*/g, `token=${++st.nonce}`) : raw;
-    const prior = key ? st.byKey.get(key) : undefined;
-    if (prior) {
-      if (prior.payload === payload) return new Response(JSON.stringify({ id: prior.id }), { status: 200, headers: { "idempotent-replayed": "true" } });
-      return new Response(JSON.stringify({ name: "invalid_idempotent_request", message: "different payload" }), { status: 409 });
-    }
-    const id = `re_${st.delivered.length + 1}`;
-    st.delivered.push({ id, key, body: JSON.parse(raw) });
-    if (key) st.byKey.set(key, { id, payload });
-    return new Response(JSON.stringify({ id }), { status: 200 });
+    if (h.mailStatus !== 200) return answer;
+    const id = `tr_${st.delivered.length + 1}`;
+    st.delivered.push({ id, body });
+    if (st.loseAnswer) throw new Error("connection reset");
+    return new Response(JSON.stringify({ sourceTrackingId: id }), { status: 200 });
   };
-  return {
-    st, fetch: fetchImpl,
-    reset() { st.delivered.length = 0; st.byKey.clear(); st.headers.length = 0; st.delayMs = 0; st.varyTokens = false; st.nonce = 0; st.force409 = null; },
-  };
+  return { st, fetch: fetchImpl, reset() { st.delivered.length = 0; st.delayMs = 0; st.loseAnswer = false; } };
 })();
 
 type Handler = (req: Request) => Promise<Response>;
 let handler: Handler;
 const env: Record<string, string> = {
-  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, RESEND_API_KEY: "re_test",
+  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, PAUBOX_API_KEY: "pb_test",
 };
 
 const LEAD = "22222222-aaaa-4aaa-8aaa-222222222222";
@@ -128,6 +102,7 @@ const refFile = `${OWN}/storage/v1/object/public/resident-documents/${LEAD}/refe
 
 function fixture(): Record<string, any[]> {
   return {
+    app_config: [{ key: "secure_email_mode", value: "on" }],
     lead: [{ id: LEAD, first_name: "avery", last_name: "Testwood-Smith", payer_alias_id: "pa-lt" }],
     payer_alias: [
       { id: "pa-lt", canonical: "mastercare_long_term", wrap_packet_submission_email: ALIAS_EMAIL },
@@ -150,7 +125,7 @@ function fixture(): Record<string, any[]> {
 beforeAll(async () => {
   let captured: Handler | null = null;
   (globalThis as any).Deno = { env: { get: (k: string) => env[k] }, serve: (fn: Handler) => { captured = fn; } };
-  (globalThis as any).fetch = resend.fetch;
+  (globalThis as any).fetch = paubox.fetch;
   await import("../../mc-referral-send/index.ts");
   handler = captured!;
 });
@@ -159,7 +134,7 @@ beforeEach(() => {
   resetHarness();
   rpcState.calls.length = 0; rpcState.dryError = null; rpcState.realError = null;
   rpcState.locks.clear(); rpcState.lockCalls.length = 0; rpcState.lockError = null; rpcState.lockExpired = false; rpcState.throwOn = null;
-  resend.reset();
+  paubox.reset();
   delete env.MC_REFERRAL_LIVE_SEND;
   h.logins = loginsFor();
   h.logins[USER(OWNER_USER_ID)] = {
@@ -184,7 +159,7 @@ const SEND = "55555555-aaaa-4aaa-8aaa-555555555555";
 const base = { action: "send", lead_id: LEAD, send_id: SEND };
 const real = () => rpcState.calls.filter((c) => !c.args.p_dry_run);
 const nothingHappened = () => {
-  expect(resendCalls()).toHaveLength(0);
+  expect(mailCalls()).toHaveLength(0);
   expect(rpcState.calls).toHaveLength(0);
   expect(h.writes).toHaveLength(0);
 };
@@ -261,7 +236,7 @@ describe("preview: what is shown is what is sent", () => {
     expect(p.limit_bytes).toBe(18 * 1024 * 1024);
     expect(p.live_enabled).toBe(false);
     expect(p.already_sent).toBeNull();
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(rpcState.calls).toHaveLength(0);
   });
 
@@ -295,7 +270,7 @@ describe("preview: what is shown is what is sent", () => {
         error: "This file is too big to email. Compress it and upload it again, or send it outside the CRM.",
       });
     }
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(rpcState.calls).toHaveLength(0);
   });
 
@@ -317,7 +292,7 @@ describe("preview: what is shown is what is sent", () => {
     env.MC_REFERRAL_LIVE_SEND = "on";
     h.contentLength = 40 * 1024 * 1024;
     await call(base, as("placement_agent"));
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(JSON.stringify(h.fetches)).not.toMatch(/Download|expire/i);
   });
 });
@@ -327,16 +302,16 @@ describe("live send", () => {
     const { json } = await call(base, as("placement_agent"));
     expect(json.success).toBe(false);
     expect(json.error).toMatch(/not switched on/);
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(real()).toHaveLength(0);
   });
 
-  it("when switched on, a placement agent sends to the alias with the two CCs, dry run BEFORE Resend and the record AFTER", async () => {
+  it("when switched on, a placement agent sends to the alias with the two CCs, dry run BEFORE the email and the record AFTER", async () => {
     env.MC_REFERRAL_LIVE_SEND = "on";
     const { json } = await call({ ...base, note: "hello" }, as("placement_agent"));
     expect(json).toMatchObject({ success: true, test_mode: false, sent_to: [ALIAS_EMAIL], log_id: "log-1" });
 
-    const sent = resendCalls();
+    const sent = mailCalls();
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toMatchObject({
       to: [ALIAS_EMAIL], cc: [...REFERRAL_CC], reply_to: REFERRAL_REPLY_TO,
@@ -344,7 +319,7 @@ describe("live send", () => {
     });
     expect(sent[0].body.attachments).toHaveLength(1);
     expect(sent[0].body.attachments[0].filename).toBe("MC Referral Avery Testwood.pdf");
-    expect(sent[0].body.attachments[0].path).toMatch(/^https:\/\/own\.supabase\.co\/storage\/v1\/object\/sign\/resident-documents\//);
+    expect(h.fetches.filter((f) => f.method === "GET").map((f) => f.url)).toEqual([expect.stringMatching(/^https:\/\/own\.supabase\.co\/storage\/v1\/object\/sign\/resident-documents\//)]);
 
     const [dry, rec] = rpcState.calls;
     expect(dry.args.p_dry_run).toBe(true);
@@ -353,7 +328,7 @@ describe("live send", () => {
     expect(rec.sentBefore).toBe(1);          // and the record was written AFTER it
     expect(rec.args).toMatchObject({
       p_lead_id: LEAD, p_actor: "u-placement_agent", p_to: ALIAS_EMAIL, p_cc: [...REFERRAL_CC],
-      p_test_mode: false, p_resend: false, p_document_ids: [DOC], p_resend_message_id: "re_1",
+      p_test_mode: false, p_resend: false, p_document_ids: [DOC], p_resend_message_id: "paubox:tr_1",
       p_part_no: 1, p_part_count: 1,
     });
     expect(rec.args.p_send_group).toMatch(/^[0-9a-f-]{36}$/);
@@ -367,13 +342,13 @@ describe("live send", () => {
       success: false, failed_part: 1, part_count: 1, part_emailed: false,
       error: "The email was not sent: Only placement ... may send.",
     });
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(real()).toHaveLength(0);
   });
 
-  it("Resend rejecting the email records nothing", async () => {
+  it("Paubox refusing the email records nothing", async () => {
     env.MC_REFERRAL_LIVE_SEND = "on";
-    h.resendStatus = 422;
+    h.mailStatus = 422;
     const { json } = await call(base, as("placement_agent"));
     expect(json.success).toBe(false);
     expect(real()).toHaveLength(0);
@@ -387,7 +362,7 @@ describe("live send", () => {
     expect(json.record_error).toMatch(/WAS sent, but the CRM could not record it/);
     expect(json.record_error).toMatch(/Do not send it again/);
     expect(json.record_error).toMatch(/not marked as sent/);
-    expect(resendCalls()).toHaveLength(1);
+    expect(mailCalls()).toHaveLength(1);
   });
 
   it("sending again needs an explicit Resend, and is then flagged as one", async () => {
@@ -395,11 +370,11 @@ describe("live send", () => {
     h.rows.mc_lt_send_log = [{ id: "l1", lead_id: LEAD, sent_at: "2026-11-30T10:00:00Z", sent_by: "u-x", test_mode: false, send_group: "g-r", part_no: 1, part_count: 1, document_ids: [DOC] }];
     const first = await call(base, as("placement_agent"));
     expect(first.json).toMatchObject({ success: false, already_sent: true });
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
 
     const again = await call({ ...base, resend: true }, as("placement_agent"));
     expect(again.json.success).toBe(true);
-    expect(resendCalls()).toHaveLength(1);
+    expect(mailCalls()).toHaveLength(1);
     expect(real()[0].args.p_resend).toBe(true);
   });
 
@@ -439,19 +414,19 @@ describe("owner test mode: nothing reaches MasterCare", () => {
   it("a non-owner's test goes only to their own login, with no CC and not the MasterCare address", async () => {
     const { json } = await call({ ...base, test_mode: true, to: ALIAS_EMAIL, cc: [...REFERRAL_CC] }, as("app_manager"));
     expect(json).toMatchObject({ success: true, test_mode: true, cc: [] });
-    const body = resendCalls()[0].body;
+    const body = mailCalls()[0].body;
     expect(body.to).toHaveLength(1);
-    expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|inbox\.sacseniorcarecrm/);
+    expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|(inbox|secure)\.sacseniorcarecrm/);
   });
 
   it("goes ONLY to the owner's login email, with no CC and not the MasterCare address - even with live sending off", async () => {
     const { json } = await call({ ...base, test_mode: true, to: ALIAS_EMAIL, cc: [...REFERRAL_CC] }, owner());
     expect(json).toMatchObject({ success: true, test_mode: true, sent_to: ["troy@example.com"], cc: [] });
 
-    const body = resendCalls()[0].body;
+    const body = mailCalls()[0].body;
     expect(body.to).toEqual(["troy@example.com"]);
     expect(body.cc).toBeUndefined();
-    expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|inbox\.sacseniorcarecrm/);
+    expect(JSON.stringify({ to: body.to, cc: body.cc ?? [] })).not.toMatch(/mastercareplan|(inbox|secure)\.sacseniorcarecrm/);
     expect(body.subject).toBe("[TEST] MC REFERRAL PACKET - AVERY TESTWOOD-SMITH");
     expect(body.text).toMatch(/TEST SEND - NOT SENT TO MASTERCARE/);
 
@@ -464,7 +439,7 @@ describe("owner test mode: nothing reaches MasterCare", () => {
   it("every recipient of every email a test makes is the owner's own address", async () => {
     await call({ ...base, test_mode: true }, owner());
     await call({ ...base, test_mode: true, resend: true }, owner());
-    for (const r of resendCalls()) {
+    for (const r of mailCalls()) {
       expect([...(r.body.to ?? []), ...(r.body.cc ?? []), ...(r.body.bcc ?? [])]).toEqual(["troy@example.com"]);
     }
   });
@@ -477,7 +452,7 @@ const docUrl = (bucket: string, path: string) => `${OWN}/storage/v1/object/publi
 const pointCurrentDocAt = (url: string) => { h.rows.lead_document[1].file_url = url; };   // [1] is the newest mc_referral row
 const acquires = () => rpcState.lockCalls.filter((c) => c.name === "mc_lt_send_lock_acquire");
 const releases = () => rpcState.lockCalls.filter((c) => c.name === "mc_lt_send_lock_release");
-const nothingSigned = () => { expect(h.signed).toHaveLength(0); expect(resendCalls()).toHaveLength(0); expect(rpcState.calls).toHaveLength(0); };
+const nothingSigned = () => { expect(h.signed).toHaveLength(0); expect(mailCalls()).toHaveLength(0); expect(rpcState.calls).toHaveLength(0); };
 
 describe("review 1: the attachment must be THIS lead's own file", () => {
   it("this lead's own file is accepted and signed", async () => {
@@ -560,7 +535,7 @@ describe("review 2a: one send at a time per lead", () => {
   });
 
   it.each([
-    ["Resend rejects the email", () => { h.resendStatus = 500; }],
+    ["Paubox refuses the email", () => { h.mailStatus = 500; }],
     ["the database dry run refuses", () => { rpcState.dryError = { message: "no" }; }],
     ["the record fails after the email went out", () => { rpcState.realError = { message: "boom" }; }],
   ])("the lock is released when %s", async (_n, arrange) => {
@@ -586,13 +561,13 @@ describe("review 2a: one send at a time per lead", () => {
     rpcState.lockError = { message: "db down" };
     const { json } = await call(base, as("placement_agent"));
     expect(json).toEqual({ success: false, error: SEND_LOCK_UNAVAILABLE_MESSAGE });
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(rpcState.calls).toHaveLength(0);
   });
 
   it("TWO SIMULTANEOUS SENDS (two tabs, two send ids) produce ONE email and one 'in progress' answer", async () => {
     live();
-    resend.st.delayMs = 40;                                  // keep the first send running while the second arrives
+    paubox.st.delayMs = 40;                                  // keep the first send running while the second arrives
     const [a, b] = await Promise.all([
       call({ ...base, send_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }, as("placement_agent")),
       call({ ...base, send_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }, as("resident_services_coordinator")),
@@ -601,28 +576,28 @@ describe("review 2a: one send at a time per lead", () => {
     expect(answers.filter((j) => j.success === true)).toHaveLength(1);
     expect(answers.filter((j) => j.in_progress === true)).toHaveLength(1);
     expect(answers.find((j) => j.in_progress).error).toBe(SEND_IN_PROGRESS_MESSAGE);
-    expect(resend.st.delivered).toHaveLength(1);              // ONE email actually delivered
-    expect(resendCalls()).toHaveLength(1);
+    expect(paubox.st.delivered).toHaveLength(1);              // ONE email actually delivered
+    expect(mailCalls()).toHaveLength(1);
     expect(real()).toHaveLength(1);                           // and ONE log record attempted
     expect(rpcState.locks.size).toBe(0);                      // the winner let go
   });
 
   it("a double click (the SAME send id twice at once) also produces ONE email", async () => {
     live();
-    resend.st.delayMs = 40;
+    paubox.st.delayMs = 40;
     const [a, b] = await Promise.all([call(base, as("placement_agent")), call(base, as("placement_agent"))]);
     expect([a.json, b.json].filter((j) => j.success === true && !j.already_recorded)).toHaveLength(1);
     expect([a.json, b.json].filter((j) => j.in_progress === true)).toHaveLength(1);
-    expect(resend.st.delivered).toHaveLength(1);
+    expect(paubox.st.delivered).toHaveLength(1);
   });
 
   it("two simultaneous OWNER TEST sends also produce one email (a test cannot overlap a test)", async () => {
-    resend.st.delayMs = 40;
+    paubox.st.delayMs = 40;
     const [a, b] = await Promise.all([
       call({ ...base, test_mode: true, send_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }, owner()),
       call({ ...base, test_mode: true, send_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }, owner()),
     ]);
-    expect(resend.st.delivered).toHaveLength(1);
+    expect(paubox.st.delivered).toHaveLength(1);
     expect([a.json, b.json].filter((j) => j.in_progress === true)).toHaveLength(1);
   });
 
@@ -635,18 +610,17 @@ describe("review 2a: one send at a time per lead", () => {
   });
 });
 
-describe("review 2b: a retry produces ONE email (Idempotency-Key)", () => {
-  const key = (n = 0) => resend.st.headers[n]["Idempotency-Key"];
+describe("review 2b: a retry produces ONE email (our own send key; Paubox has none)", () => {
   const expectedKey = (sendId = SEND, leadId = LEAD, docs = [DOC], part = 1, testMode = false, to = [ALIAS_EMAIL], cc: string[] = [...REFERRAL_CC]) =>
     sendIdempotencyKey({ leadId, documentIds: docs, sendGroup: sendId, partNo: part, testMode, to, cc });
+  const keys = () => [...h.protectedSends.keys()];
 
-  it("every email carries an Idempotency-Key built from the lead, the document, the send id and the email number", async () => {
+  it("every email is logged under a key built from the lead, the document, the send id and the email number", async () => {
     live();
     await call(base, as("placement_agent"));
-    expect(resend.st.headers).toHaveLength(1);
-    expect(key()).toBe(await expectedKey());
-    expect(key()).toMatch(/^mcref-[0-9a-f]{64}$/);
-    expect(key().length).toBeLessThanOrEqual(256);
+    expect(keys()).toEqual([await expectedKey()]);
+    expect(keys()[0]).toMatch(/^mcref-[0-9a-f]{64}$/);
+    expect(h.protectedSends.get(keys()[0])).toEqual({ status: "sent", tracking_id: "tr_1" });
   });
 
   it("the SAME send retried gets the SAME key; a new send id, another lead, another document or another email number gets another", async () => {
@@ -667,91 +641,94 @@ describe("review 2b: a retry produces ONE email (Idempotency-Key)", () => {
     }];
     const { json } = await call(base, as("placement_agent"));
     expect(json).toMatchObject({ success: true, already_recorded: true, part_count: 1, test_mode: false });
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
     expect(rpcState.calls).toHaveLength(0);                    // no dry run, no second record either
     expect(rpcState.locks.size).toBe(0);
   });
 
-  it("RETRY after Resend accepted the email but the record failed: Resend's replay stops a second email, and the record is completed", async () => {
+  it("RETRY after the email went out but the lead's record failed: no second email, and the record is completed with the first id", async () => {
     live();
-    resend.st.varyTokens = true;                               // the retry's attachment link is signed afresh, as it is live
     rpcState.realError = { message: "connection lost" };       // attempt 1: email delivered, record fails
     const first = await call(base, as("placement_agent"));
-    expect(first.json).toMatchObject({ success: true });
+    expect(first.json.success).toBe(true);
     expect(first.json.record_error).toMatch(/WAS sent, but the CRM could not record it/);
-    expect(resend.st.delivered).toHaveLength(1);
 
     rpcState.realError = null;                                 // attempt 2: the SAME send id, the database is back
     const second = await call(base, as("placement_agent"));
-    expect(second.json).toMatchObject({ success: true });
+    expect(second.json.success).toBe(true);
     expect(second.json.record_error).toBeUndefined();
-    expect(resend.st.delivered).toHaveLength(1);               // STILL ONE email in the world
-    expect(resendCalls()).toHaveLength(2);                     // the retry did ask - and Resend refused to deliver it twice
-    expect(resend.st.headers.map((x) => x["Idempotency-Key"])[1]).toBe(resend.st.headers[0]["Idempotency-Key"]);
-    // the retry recorded the send (without a message id: Resend did not hand a second one out)
-    const rec = real();
-    expect(rec).toHaveLength(2);
-    expect(rec[1].args).toMatchObject({ p_send_group: SEND, p_part_no: 1, p_resend_message_id: null });
+    expect(mailCalls()).toHaveLength(1);                       // Paubox was asked ONCE
+    expect(real()).toHaveLength(2);
+    expect(real()[1].args).toMatchObject({ p_send_group: SEND, p_part_no: 1, p_resend_message_id: "paubox:tr_1" });
   });
 
-  it("RETRY with an unchanged body is a plain Resend replay: same message id, one email", async () => {
+  it("no answer from Paubox (the email may be out): records nothing, says to check, and the same dialog cannot send it again", async () => {
     live();
-    rpcState.realError = { message: "connection lost" };
-    await call(base, as("placement_agent"));
-    rpcState.realError = null;
-    const again = await call(base, as("placement_agent"));
-    expect(again.json.resend_message_ids).toEqual(["re_1"]);
-    expect(resend.st.delivered).toHaveLength(1);
-  });
-
-  it("if Resend says the first attempt is STILL running (concurrent_idempotent_requests), we stop and record nothing", async () => {
-    live();
-    resend.st.force409 = "concurrent_idempotent_requests";
-    const { json } = await call(base, as("placement_agent"));
-    expect(json.success).toBe(false);
-    expect(json.error).toMatch(/still being processed/);
+    paubox.st.loseAnswer = true;
+    const first = await call(base, as("placement_agent"));
+    expect(first.json.success).toBe(false);
+    expect(first.json.error).toMatch(/Check with the recipient before sending it again/);
+    expect(first.json.error).not.toMatch(/was not sent|Nothing was sent|Press send again/i);
     expect(real()).toHaveLength(0);
     expect(rpcState.locks.size).toBe(0);
+
+    paubox.st.loseAnswer = false;
+    const again = await call(base, as("placement_agent"));
+    expect(again.json.error).toMatch(/Check with the recipient before sending it again/);
+    expect(paubox.st.delivered).toHaveLength(1);
+
+    // after checking, a newly opened dialog (a new send id) can send it
+    const fresh = await call({ ...base, send_id: "66666666-aaaa-4aaa-8aaa-666666666666" }, as("placement_agent"));
+    expect(fresh.json.success).toBe(true);
+    expect(paubox.st.delivered).toHaveLength(2);
   });
 
-  it("REVIEW OF #1289: an owner TEST send that Resend accepted but the CRM could not record, then LIVE from the same dialog, is a NEW email to MasterCare - never read as 'already sent'", async () => {
+  it("a clear refusal (the daily limit) frees the key: pressing send later sends one email", async () => {
     live();
-    resend.st.varyTokens = true;
+    h.mailStatus = 429;
+    expect((await call(base, as("placement_agent"))).json.error).toMatch(/Today's protected email limit is used up/);
+    expect(keys()).toEqual([]);
+    h.mailStatus = 200;
+    expect((await call(base, as("placement_agent"))).json.success).toBe(true);
+    expect(paubox.st.delivered).toHaveLength(1);
+  });
+
+  it("if the CRM cannot check whether the email already went out, nothing is sent", async () => {
+    live();
+    rpcState.throwOn = "protected_email_begin";
+    const { json } = await call(base, as("placement_agent"));
+    expect(json.success).toBe(false);
+    expect(json.error).toMatch(/could not check whether this email already went out/);
+    expect(mailCalls()).toHaveLength(0);
+  });
+
+  it("an email that went out is still a success when only the limit log fails", async () => {
+    live();
+    rpcState.throwOn = "protected_email_finish";
+    expect((await call(base, as("placement_agent"))).json.success).toBe(true);
+    expect(real()).toHaveLength(1);
+  });
+
+  it("REVIEW OF #1289: a TEST send that could not be recorded, then LIVE from the same dialog, is a NEW email to MasterCare - never read as 'already sent'", async () => {
+    live();
     rpcState.realError = { message: "connection lost" };       // the test email is delivered to the owner; the record fails
     const test = await call({ ...base, test_mode: true }, owner());
-    expect(test.json.success).toBe(true);
     expect(test.json.record_error).toBeDefined();
-    expect(resend.st.delivered).toHaveLength(1);
-    expect(resend.st.delivered[0].body.to).toEqual(["troy@example.com"]);
+    expect(paubox.st.delivered[0].body.to).toEqual(["troy@example.com"]);
 
     rpcState.realError = null;                                  // the owner un-ticks the box; the dialog keeps the SAME send id
     rpcState.calls.length = 0;
     const liveSend = await call(base, owner());
     expect(liveSend.json.success).toBe(true);
-    // The live email really went to MasterCare, with the two CCs, under its OWN key...
-    expect(resend.st.delivered).toHaveLength(2);
-    expect(resend.st.delivered[1].body.to).toEqual([ALIAS_EMAIL]);
-    expect(resend.st.delivered[1].body.cc).toEqual([...REFERRAL_CC]);
-    expect(resend.st.headers[1]["Idempotency-Key"]).not.toBe(resend.st.headers[0]["Idempotency-Key"]);
-    expect(resend.st.headers[0]["Idempotency-Key"]).toBe(await expectedKey(SEND, LEAD, [DOC], 1, true, ["troy@example.com"], []));
-    expect(resend.st.headers[1]["Idempotency-Key"]).toBe(await expectedKey());
-    // ...and only then was the live send recorded (and the track stamped), with the id Resend handed out.
+    expect(paubox.st.delivered).toHaveLength(2);
+    expect(paubox.st.delivered[1].body.to).toEqual([ALIAS_EMAIL]);
+    expect(paubox.st.delivered[1].body.cc).toEqual([...REFERRAL_CC]);
+    expect(keys()).toEqual([await expectedKey(SEND, LEAD, [DOC], 1, true, ["troy@example.com"], []), await expectedKey()]);
     expect(real()).toHaveLength(1);
-    expect(real()[0].args).toMatchObject({ p_test_mode: false, p_to: ALIAS_EMAIL, p_resend_message_id: "re_2" });
-    expect(liveSend.json.resend_message_ids).toEqual(["re_2"]);
+    expect(real()[0].args).toMatchObject({ p_test_mode: false, p_to: ALIAS_EMAIL, p_resend_message_id: "paubox:tr_2" });
   });
 
-  it("a 409 invalid_idempotent_request on a LIVE send is a plain success with no message id (not 'already_recorded'), and the live record is still written", async () => {
-    live();
-    resend.st.force409 = "invalid_idempotent_request";
-    const { json } = await call(base, as("placement_agent"));
-    expect(json.success).toBe(true);
-    expect(json.already_recorded).toBeUndefined();
-    expect(real()).toHaveLength(1);
-    expect(real()[0].args).toMatchObject({ p_resend_message_id: null });
-  });
-
-  it("a deliberate RESEND (the dialog opened again: a new send id) is a new email with a new key - the key never suppresses a real resend", async () => {
+  it("a deliberate RESEND (the dialog opened again: a new send id) is a new email with a new key", async () => {
     live();
     h.rows.mc_lt_send_log = [{
       id: "l1", lead_id: LEAD, sent_at: "2026-11-30T10:00:00Z", sent_by: "u-x", test_mode: false,
@@ -759,14 +736,38 @@ describe("review 2b: a retry produces ONE email (Idempotency-Key)", () => {
     }];
     const second = await call({ ...base, send_id: "66666666-aaaa-4aaa-8aaa-666666666666", resend: true }, as("placement_agent"));
     expect(second.json.success).toBe(true);
-    expect(resend.st.delivered).toHaveLength(1);
-    expect(key()).toBe(await expectedKey("66666666-aaaa-4aaa-8aaa-666666666666"));
-    expect(key()).not.toBe(await expectedKey("11111111-1111-4111-8111-111111111111"));
+    expect(paubox.st.delivered).toHaveLength(1);
+    expect(keys()).toEqual([await expectedKey("66666666-aaaa-4aaa-8aaa-666666666666")]);
   });
 
-  it("a send that is refused before Resend (not live, wrong stage, bad document) sends no key at all", async () => {
-    await call(base, as("placement_agent"));                   // live OFF
-    expect(resend.st.headers).toHaveLength(0);
+  it("a send that is refused first (live sending off) claims no key", async () => {
+    await call(base, as("placement_agent"));
+    expect(keys()).toEqual([]);
+  });
+});
+
+describe("protected or not at all", () => {
+  it.each([
+    ["no Paubox key", () => { delete env.PAUBOX_API_KEY; }],
+    ["protected sending off", () => { h.rows.app_config = [{ key: "secure_email_mode", value: "off" }]; }],
+    ["the setting missing", () => { h.rows.app_config = []; }],
+  ])("%s: nothing is sent, no lock is taken, and Resend is never used", async (_n, arrange) => {
+    live();
+    arrange();
+    const { json } = await call(base, as("placement_agent"));
+    env.PAUBOX_API_KEY = "pb_test";
+    expect(json.success).toBe(false);
+    expect(h.fetches.filter((f) => f.method === "POST")).toHaveLength(0);
+    expect(rpcState.lockCalls).toHaveLength(0);
+  });
+
+  it("the sender, the answers and both copies are on the protected domain", async () => {
+    live();
+    await call(base, as("placement_agent"));
+    const { body, raw } = mailCalls()[0];
+    expect(raw.allowNonTLS).toBe(false);
+    expect([body.from, body.reply_to, ...body.cc].every((a) => /@secure\.sacseniorcarecrm\.com>?$/.test(a))).toBe(true);
+    expect(resendCalls()).toHaveLength(0);
   });
 });
 
@@ -783,7 +784,7 @@ describe("review 2c: an existing 'referral sent' stamp warns in the preview, and
     h.rows.mc_lt_track[0].referral_sent_at = "2026-11-30T19:40:13Z";
     const { json } = await call(base, as("placement_agent"));
     expect(json.success).toBe(true);
-    expect(resend.st.delivered).toHaveLength(1);
+    expect(paubox.st.delivered).toHaveLength(1);
   });
 
   it("no stamp: no warning", async () => {
@@ -818,23 +819,23 @@ describe("nothing about who can call, who receives it, or the live gate changed"
     expect(json.success).toBe(false);
     expect(h.events).not.toContain("body:read");
     expect(rpcState.lockCalls).toHaveLength(0);
-    expect(resendCalls()).toHaveLength(0);
+    expect(mailCalls()).toHaveLength(0);
   });
 
   it("a live send still goes ONLY to the alias address with the two CCs; the owner's test still goes only to the owner", async () => {
     live();
     await call(base, as("placement_agent"));
-    expect(resendCalls()[0].body).toMatchObject({ to: [ALIAS_EMAIL], cc: [...REFERRAL_CC], reply_to: REFERRAL_REPLY_TO });
+    expect(mailCalls()[0].body).toMatchObject({ to: [ALIAS_EMAIL], cc: [...REFERRAL_CC], reply_to: REFERRAL_REPLY_TO });
     resetHarnessForSecondSend();
     await call({ ...base, test_mode: true, send_id: "88888888-aaaa-4aaa-8aaa-888888888888" }, owner());
-    const t = resendCalls()[0].body;
+    const t = mailCalls()[0].body;
     expect([...(t.to ?? []), ...(t.cc ?? []), ...(t.bcc ?? [])]).toEqual(["troy@example.com"]);
   });
 
   it("live sending is still OFF unless the secret is exactly 'on'", async () => {
     env.MC_REFERRAL_LIVE_SEND = "true";
     expect((await call(base, as("placement_agent"))).json.error).toMatch(/not switched on/);
-    expect(resend.st.delivered).toHaveLength(0);
+    expect(paubox.st.delivered).toHaveLength(0);
   });
 });
-function resetHarnessForSecondSend() { resetHarness(); resend.reset(); rpcState.locks.clear(); rpcState.lockCalls.length = 0; rpcState.calls.length = 0; h.logins = loginsFor(); h.logins[USER(OWNER_USER_ID)] = { id: OWNER_USER_ID, email: "troy@example.com", profile: { id: OWNER_USER_ID, email: "troy@example.com", role: "user", is_active: true }, assignments: [{ assigned_role: "app_manager" }] }; h.rows = fixture(); }
+function resetHarnessForSecondSend() { resetHarness(); paubox.reset(); rpcState.locks.clear(); rpcState.lockCalls.length = 0; rpcState.calls.length = 0; h.logins = loginsFor(); h.logins[USER(OWNER_USER_ID)] = { id: OWNER_USER_ID, email: "troy@example.com", profile: { id: OWNER_USER_ID, email: "troy@example.com", role: "user", is_active: true }, assignments: [{ assigned_role: "app_manager" }] }; h.rows = fixture(); }
