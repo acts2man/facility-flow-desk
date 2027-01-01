@@ -1,8 +1,8 @@
 /**
  * pauboxMail: the rules for protected email (Paubox Email API).
  *
- * Owner rule (2026-12-31): one email setup. Everything to Anthem goes protected; anything else goes protected when the
- * person ticks "Protected"; a conversation that has been protected once stays protected.
+ * Owner rule (2026-12-31): one email setup. Everything to Anthem, the CHCA clinic and MasterCare goes protected; anything else goes
+ * protected when the person ticks "Protected"; a conversation that has been protected once stays protected.
  *
  * FAILS CLOSED: when an email must be protected and cannot be (switch off, no key, no secure address, a file that will
  * not load, Paubox refusing), it is NOT sent. It never falls back to the ordinary sender.
@@ -14,8 +14,8 @@
 export const SECURE_DOMAIN = "secure.sacseniorcarecrm.com";
 /** Our own ordinary domains. The secure address is the same name at SECURE_DOMAIN. */
 const OWN_DOMAINS = new Set(["sacseniorcarecrm.com", "inbox.sacseniorcarecrm.com", SECURE_DOMAIN]);
-/** Anthem and its parent / sister companies. A subdomain counts (email.anthem.com). */
-export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com"];
+/** Anthem and its parent / sister companies, the CHCA clinic, and MasterCare. A subdomain counts (email.anthem.com). */
+export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org", "mastercareplan.com"];
 
 export const PAUBOX_SEND_URL = "https://api.paubox.com/v1/email/messages";
 /** Raw bytes of all files together. Paubox takes 50 MB once encoded; this also has to fit the function's memory. */
@@ -25,7 +25,7 @@ export const SECURE_EMAIL_MODE_KEY = "secure_email_mode";
 /**
  * off  = no protected email at all (also when the setting is missing or unknown)
  * test = protected only when ticked, or on a conversation that is already protected
- * on   = as test, plus every email with an Anthem address on To, CC or BCC
+ * on   = as test, plus every email with an always-protected address on To, CC or BCC
  */
 export type SecureMode = "off" | "test" | "on";
 export function parseSecureMode(v: unknown): SecureMode {
@@ -91,10 +91,10 @@ export function decideProtection(i: {
   recipients: string[];
   threadProtected: boolean | null;
 }): ProtectDecision {
-  const anthem = i.recipients.some(isAlwaysProtected);
+  const always = i.recipients.some(isAlwaysProtected);
   const reason: ProtectReason | null = i.requested ? "requested"
     : i.threadProtected ? "conversation"
-    : anthem && i.mode !== "test" && i.mode !== "off" ? "always"
+    : always && i.mode !== "test" && i.mode !== "off" ? "always"
     : null;
   if (i.mode === null && (reason || i.threadProtected === null)) {
     return { send: "refuse", detail: "The protected email setting could not be read. Nothing was sent. Please try again." };

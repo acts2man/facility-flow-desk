@@ -1317,9 +1317,18 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 
 ### 6.7 Communications
 
+<<<<<<< HEAD
 **Inbox search matches every word and looks inside messages (2027-01-01).** The search box used to match the typed text as one exact phrase against only the thread's subject, preview, sender and date, so "Jane Doe BILL" found nothing even though the bill.com emails were in the Billing inbox. Now `threadMatchesSearch` (`src/lib/emailTimes.js`) needs every typed word somewhere (any order), and `GHLInboxPanel` also asks `communication_search_thread_ids(thread_ids, query)` (migration `20270104110000`, SECURITY INVOKER so row security applies; only ids the screen already loaded can come back) which of those threads hold every word inside a message (sender, recipients, subject, first 20,000 characters of the body). The list is still the loaded threads (newest 500 / 300), not the whole mailbox. The right-hand panel toggle is now a chevron tab on the divider plus "Hide right panel / Show right panel" in the action bar, and a thin "Details" tab when it is closed.
 
 **New Email window can be dragged and opened in its own window (2027-01-01).** The New Email window (`ComposeEmailModal`) no longer dims or locks the page: drag it by its title bar, and the "Open in its own window" button moves it into a separate browser window (second screen) through `ExternalWindowPortal` (`src/components/communications/workspace/`). The reply / forward window (`PopoutCompose`) has the same real pop-out. The composer is moved, not rebuilt, so the draft, attachments and the Protected box and its rules stay exactly as they were. If the browser blocks the popup the window stays where it is.
+=======
+<<<<<<< HEAD
+> **Internal Chat unread (added 2027-01-01, migration `20270104093000`).** `chat_read_state` (RLS on, no client grant) + `chat_unread_counts()` / `chat_mark_read(thread)`: SECURITY DEFINER, real `auth.uid()`, active logins only, participants only (same rule as `isInternalParticipant`), own rows only. The blue count beside Communications in the menu (`ChatUnreadBadge`) reads it; opening a chat in `Communications.jsx` marks it read. No message text is returned.
+=======
+> **Internal Chat phone notifications (added 2027-01-01).** Sending an internal chat message (`communication_message`, direction `internal`) fires trigger `trg_chat_push_on_message` (migration `20270104090200`), which queues ONE phone notification per other participant into `task_push_queue` (url `/communications`, widened by `20270104090100`): "You have a new chat message. Open the CRM." No name, resident or text. Only participants (thread `participant_ids` or creator) with an ACTIVE login and phone notifications turned on; never the sender; a sentence still waiting is not queued twice; a failure is a WARNING and never stops the send. `calendar-push` sends it (`taskPayload` in `rules.ts` accepts that one sentence, title "Chat"). Chat threads are still private to participants by `email_recipient_access()` / `isInternalParticipant`. Live use on 2027-01-01: 2 threads, 3 messages ever.
+
+>>>>>>> origin/main
+>>>>>>> origin/main
 
 **Open team inbox is read in full (2026-12-31).** `Communications.jsx` loads the newest 500 threads (supervisors, all inboxes together) or 300 (one department); a quiet inbox such as Placement therefore showed a supervisor only 23 threads while 665 exist. When a team inbox is open, a second query (`comm-threads-dept-full`) pages through every thread of that department (only one the viewer may open), merged before the same `filterThreadsByAccess` check. No access rule changed. The phone bell count was already limited to seats that can open Alerts (PR 2062); lead SLA tasks (PR 1975) are live for both placement agents.
 - **Emails linked to a home, and links that open the exact email (2026-12-31).** In the inbox details panel, beside Linked
@@ -1344,12 +1353,13 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 - **Protected email (Paubox; sending part, 2026-12-31, migration `20270104073500`).** `crm-send-messages` sends an email through
   the Paubox Email API instead of Resend when it must be protected. Rules: `_shared/pauboxMail.ts`, browser twin
   `src/lib/secureEmail.js`. Switch `app_config 'secure_email_mode'`: `off` (also when missing), `test` (protected when somebody
-  ticks **Protected**, a box only executives see; seeded value), `on` (box for everyone, and any Anthem address on To / CC / BCC is always
+  ticks **Protected**, a box only executives see), `on` (live value since migration `20270104081500`: box for everyone on the office inboxes, and any
+  Anthem, CHCA clinic or MasterCare address (`ALWAYS_PROTECTED_DOMAINS`) on To / CC / BCC is always
   protected). A conversation with a message to or from `@secure.sacseniorcarecrm.com` stays protected. The email goes out from the
   same name at `secure.sacseniorcarecrm.com` with Reply-To there, and our own inboxes on To / CC / BCC are swapped for their secure
   address. **It fails closed:** no key (`PAUBOX_API_KEY` function secret), a company inbox (no secure address yet), a file outside our storage or
   over 20 MB in total, or a refusal from Paubox means the email is not sent; it never falls back to Resend. The saved message
-  carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. Free plan: 100 a day and
+  carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. An open email that used a secure address shows a **Protected** badge beside its time. Free plan: 100 a day and
   1,000 a month, every recipient counted. Only mail sent through `crm-send-messages` is covered: invoices, MasterCare packets and the
   other functions that call Resend themselves are not. Receiving: Paubox posts each email
   for a secure address to `paubox-inbound` (signature checked with `PAUBOX_WEBHOOK_SECRET`), which files it in the inbox of the same
