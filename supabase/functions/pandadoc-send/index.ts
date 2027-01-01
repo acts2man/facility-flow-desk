@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { baaSigned, buildSignwellBody, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -104,6 +104,77 @@ async function syncRequests(payload: any) {
   return json({ success: true, filed, updated, checked: (rows || []).length, note: notes[0] || null });
 }
 
+// Whole packet in ONE SignWell request: several generated forms (document_ids) become one document, one signing email per
+// signer. SignWell only (PandaDoc takes one file per request); same SignWellTest / agreement guard as a single form.
+async function packetAction(action: "preview" | "send", payload: any, userId: string) {
+  const source = String(payload?.source ?? "");
+  if (source !== "resident" && source !== "lead") return json({ success: false, error: "Unknown source." });
+  const ids: string[] = Array.isArray(payload?.document_ids) ? [...new Set<string>(payload.document_ids.map((x: unknown) => String(x)))] : [];
+  if (ids.length < 1 || ids.length > 12 || !ids.every((i) => UUID.test(i))) return json({ success: false, error: "Pick the forms to send." });
+  const url = Deno.env.get("SUPABASE_URL")!;
+  const supa = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const ownerCol = source === "resident" ? "resident_id" : "lead_id";
+  const { data: found, error: rowsErr } = await supa.from("generated_form").select("*").in("id", ids);
+  if (rowsErr || !found || found.length !== ids.length) return json({ success: false, error: "One of the forms was not found. Generate it again." });
+  const rows = ids.map((i) => found.find((r: any) => r.id === i)!);
+  const ownerId = String(rows[0][ownerCol] ?? "");
+  if (!UUID.test(ownerId) || rows.some((r: any) => String(r[ownerCol] ?? "") !== ownerId)) return json({ success: false, error: "These forms do not all belong to the same person." });
+  const ownerRow = await supa.from(source === "resident" ? "resident" : "lead").select("last_name").eq("id", ownerId).maybeSingle();
+  const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
+  if (provider !== "signwell") return json({ success: false, error: "Sending the whole packet in one request needs SignWell. Send each form with its own button." });
+  const key = Deno.env.get("SIGNWELL_API_KEY");
+  if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
+
+  const files: { row: any; zip: any; xml: string }[] = [];
+  for (const row of rows) {
+    const obj = parseOwnStorageObject(row.file_url, ownStorageHost(url));
+    if (!obj || obj.bucket !== BUCKET || !/\.docx$/i.test(obj.path)) return json({ success: false, error: `${row.document_name || "A form"} is not a generated Word form (.docx).` });
+    const dl = await supa.storage.from(BUCKET).download(obj.path);
+    if (dl.error || !dl.data) return json({ success: false, error: `Could not read ${row.document_name || "a form"}.` });
+    const zip = new PizZip(new Uint8Array(await dl.data.arrayBuffer()));
+    const xml = zip.file("word/document.xml")?.asText();
+    if (!xml) return json({ success: false, error: `${row.document_name || "A form"} looks damaged.` });
+    files.push({ row, zip, xml });
+  }
+  const present = SIGN_ORDER.filter((r) => files.some((f) => addSigningTags(f.xml, { resident: true, responsible_party: true, administrator: true }).tags.some((t) => t.role === r)));
+  const spots: Record<string, string[]> = {};
+  for (const r of present) spots[r] = files.flatMap((f) => addSigningTags(f.xml, { resident: true, responsible_party: true, administrator: true }).tags.filter((t) => t.role === r).map((t) => t.kind));
+  const packetName = String(payload?.packet_name || "").replace(/\s+/g, " ").trim().slice(0, 120) || "Admission packet";
+  if (action === "preview") return json({ success: true, document_name: packetName, forms: rows.map((r: any) => String(r.document_name || "Form")), roles_present: present, spots });
+  if (present.length === 0) return json({ success: false, error: "These forms have no signature spots to sign." });
+
+  const cleaned = cleanRecipients(payload?.recipients);
+  if (!cleaned.ok) return json({ success: false, error: cleaned.error });
+  const unused = cleaned.recipients.filter((r) => !present.includes(r.role));
+  if (unused.length) return json({ success: false, error: `These forms have no signing spot for the ${unused[0].role.replace("_", " ")}.` });
+  const { data: open } = await supa.from("esign_request").select("id").in("source_document_id", ids).in("status", ["sent", "viewed", "waiting_approval"]).limit(1);
+  if (open && open.length && payload?.resend !== true) return json({ success: false, error: "One of these forms was already sent and is waiting for signatures.", already_sent: true });
+
+  const assigned: Partial<Record<SignerRole, boolean>> = {};
+  for (const r of cleaned.recipients) assigned[r.role] = true;
+  const fmt = signwellFormat(cleaned.recipients);
+  const outFiles = files.map((f, i) => {
+    const tagged = addSigningTags(f.xml, assigned, fmt);
+    f.zip.file("word/document.xml", hideTagText(tagged.xml));
+    const bytes = f.zip.generate({ type: "uint8array" }) as Uint8Array;
+    return { name: packetFileName(i, String(f.row.document_name || f.row.form || "form")), base64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
+  });
+  const body = buildSignwellPacketBody(packetName, outFiles, cleaned.recipients,
+    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") } });
+  const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
+  const swId = String(made.body.id);
+  const ins = await supa.from("esign_request").insert({
+    provider: "signwell", provider_document_id: swId, source_kind: source, source_document_id: ids[0], from_generated: true,
+    document_name: packetName, status: "sent", recipients: cleaned.recipients, sent_by: userId, [ownerCol]: ownerId,
+  });
+  if (ins.error) {
+    console.error("[pandadoc-send] packet record failed", ins.error.message);
+    return json({ success: true, sent: true, record_error: "Sent, but the CRM could not record it. Do not send it again.", provider_document_id: swId, forms: ids.length });
+  }
+  return json({ success: true, sent: true, provider: "signwell", test_mode: body.test_mode, provider_document_id: swId, forms: ids.length });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const access = await authorizeWrapPacketCaller({
@@ -121,6 +192,7 @@ Deno.serve(async (req) => {
     const source = String(payload?.source ?? "");
     const docId = String(payload?.document_id ?? "");
     if (action === "sync") return await syncRequests(payload);
+    if ((action === "preview" || action === "send") && Array.isArray(payload?.document_ids)) return await packetAction(action, payload, access.userId);
     if (action !== "preview" && action !== "send") return json({ success: false, error: "Unknown action." });
     if (source !== "resident" && source !== "lead") return json({ success: false, error: "Unknown source." });
     if (!UUID.test(docId)) return json({ success: false, error: "document_id is required." });

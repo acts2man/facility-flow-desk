@@ -8,13 +8,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2, PenLine } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
-import { previewSignature, sendForSignature } from "@/lib/esignApi";
+import { previewPacketSignature, previewSignature, sendForSignature, sendPacketForSignature } from "@/lib/esignApi";
 
 const ROLE_LABEL = { resident: "Resident", responsible_party: "Responsible party", administrator: "Administrator" };
 const KIND_LABEL = { signature: "signature", date: "date", initials: "initials" };
 
 /** defaults: { resident?, responsible_party?, administrator? } each { name, email } to prefill. */
-export default function SendForSignatureDialog({ open, onClose, source, documentId, label, defaults = {}, onSent, generated }) {
+export default function SendForSignatureDialog({ open, onClose, source, documentId, documentIds, packetName, label, defaults = {}, onSent, generated }) {
+  const packet = Array.isArray(documentIds) && documentIds.length > 0;
+  const packetKey = packet ? documentIds.join(",") : "";
   const { toast } = useToast();
   const [info, setInfo] = useState(null);
   const [error, setError] = useState("");
@@ -26,8 +28,8 @@ export default function SendForSignatureDialog({ open, onClose, source, document
     if (!open) return;
     setInfo(null); setError(""); setResend(false);
     setRec({ resident: { name: "", email: "" }, responsible_party: { name: "", email: "" }, administrator: { name: "", email: "" }, ...defaults });
-    previewSignature({ source, documentId, generated }).then(setInfo).catch((e) => setError(e?.message || String(e)));
-  }, [open, source, documentId, generated]);
+    (packet ? previewPacketSignature({ source, documentIds, packetName }) : previewSignature({ source, documentId, generated })).then(setInfo).catch((e) => setError(e?.message || String(e)));
+  }, [open, source, documentId, packetKey, generated]);
 
   const set = (role, field, v) => setRec((r) => ({ ...r, [role]: { ...(r[role] || {}), [field]: v } }));
 
@@ -36,8 +38,10 @@ export default function SendForSignatureDialog({ open, onClose, source, document
     try {
       const recipients = {};
       for (const role of info.roles_present) recipients[role] = rec[role];
-      const res = await sendForSignature({ source, documentId, recipients, resend, generated });
-      toast({ title: "Sent for signature", description: res.record_error || "Each person gets an email with the link to sign. The signed copy files here when everyone has signed." });
+      const res = packet
+        ? await sendPacketForSignature({ source, documentIds, packetName, recipients, resend })
+        : await sendForSignature({ source, documentId, recipients, resend, generated });
+      toast({ title: "Sent for signature", description: res.record_error || (packet ? "Each person gets one email with every form in it. The signed copy files here when everyone has signed." : "Each person gets an email with the link to sign. The signed copy files here when everyone has signed.") });
       onSent?.();
       onClose();
     } catch (e) {
@@ -53,6 +57,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
       <DialogContent className="max-w-lg">
         <DialogHeader><DialogTitle className="flex items-center gap-2"><PenLine className="w-4 h-4" /> Send for signature</DialogTitle></DialogHeader>
         <p className="text-sm text-muted-foreground">{label}</p>
+        {packet && info?.forms && <p className="text-xs text-muted-foreground">One request with {info.forms.length} form{info.forms.length === 1 ? "" : "s"}: {info.forms.join(", ")}. Each person gets one email.</p>}
         {!info && !error && <div className="flex items-center gap-2 text-sm"><Loader2 className="w-4 h-4 animate-spin" /> Reading the form...</div>}
         {info && (
           <div className="space-y-3">

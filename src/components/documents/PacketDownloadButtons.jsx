@@ -57,6 +57,11 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
           {labels[r.form] || r.form} (Word)
         </Button>
       ))}
+      {canSign && ok.length > 1 && (
+        <Button size="sm" disabled={!!busy} onClick={() => setSigning({ ids: ok.map((r) => r.generated_form_id || r.id).filter(Boolean), label: `All ${ok.length} forms` })}>
+          <PenLine className="w-3 h-3 mr-1" /> Send all {ok.length} for signature (one request)
+        </Button>
+      )}
       {canSign && ok.map((r) => {
         const docId = r.generated_form_id || r.id;
         return docId ? (
@@ -74,7 +79,7 @@ export default function PacketDownloadButtons({ results, labels = {}, name, sour
         </Button>
       )}
       {signing && (
-        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} generated label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
+        <SendForSignatureDialog open onClose={() => setSigning(null)} source={source} documentId={signing.id} documentIds={signing.ids} packetName={`${name || "Admission"} admission packet`} generated label={`${signing.label} - ${name || ""}`} defaults={signDefaults} />
       )}
     </div>
   );

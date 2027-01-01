@@ -20,6 +20,17 @@ export async function previewSignature({ source, documentId, generated }) {
   return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_id: documentId, generated: !!generated }));
 }
 
+/** The same for a whole packet: several generated forms in ONE request (SignWell only). documentIds = generated_form ids. */
+export async function previewPacketSignature({ source, documentIds, packetName }) {
+  return must(await base44.functions.invoke("pandadocSend", { action: "preview", source, document_ids: documentIds, packet_name: packetName || undefined }));
+}
+
+export async function sendPacketForSignature({ source, documentIds, packetName, recipients, message, resend }) {
+  return must(await base44.functions.invoke("pandadocSend", {
+    action: "send", source, document_ids: documentIds, packet_name: packetName || undefined, recipients, message: message || undefined, resend: !!resend,
+  }));
+}
+
 /** recipients: { resident?, responsible_party?, administrator? } each { name, email }. */
 export async function sendForSignature({ source, documentId, recipients, message, resend, generated }) {
   return must(await base44.functions.invoke("pandadocSend", {

@@ -56,8 +56,8 @@ export function hideTagText(xml: string): string {
   });
 }
 
-/** The create-document body. test_mode true = a free test document that is not legally binding. */
-export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string> }) {
+/** The create-document body for several files in ONE document (a whole packet: one request, one email per signer). */
+export function buildSignwellPacketBody(name: string, files: { name: string; base64: string }[], recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string> }) {
   return {
     name,
     subject: `Please review and sign: ${name}`.slice(0, 200),
@@ -66,10 +66,21 @@ export function buildSignwellBody(name: string, fileName: string, fileBase64: st
     text_tags: true,
     apply_signing_order: true,
     draft: false,
-    files: [{ name: fileName, file_base64: fileBase64 }],
+    files: files.map((f) => ({ name: f.name, file_base64: f.base64 })),
     recipients: recipients.map((r, i) => ({ id: String(i + 1), name: r.name, email: r.email })),
     metadata: opts.metadata,
   };
+}
+
+/** The create-document body. test_mode true = a free test document that is not legally binding. */
+export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string> }) {
+  return buildSignwellPacketBody(name, [{ name: fileName, base64: fileBase64 }], recipients, opts);
+}
+
+/** Packet file names: "01-<label>.docx", letters/digits/dash only, so SignWell keeps the order the forms were picked in. */
+export function packetFileName(index: number, label: string): string {
+  const clean = String(label || "form").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "form";
+  return `${String(index + 1).padStart(2, "0")}-${clean}.docx`;
 }
 
 /** What a SignWell status means for esign_request.status, or null for one we do not track. */
