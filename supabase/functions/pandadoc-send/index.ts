@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { requesterFromSender, REQUESTER_FALLBACK, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { requesterFromSender, REQUESTER_FALLBACK, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, SIGNWELL_TEST_LAST_NAME, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -100,6 +100,9 @@ async function swCreateChecked(key: string, build: (checkTag: string) => any) {
   }
   return { made, body };
 }
+// TEMPORARY: until one SignWellTest document comes back with every field (tick boxes, notice text), only the made-up test person
+// is sent; everyone else gets this message whatever SIGNWELL_BAA_SIGNED says. Lift by removing the two `!isTestOwner` checks.
+const isTestOwner = (lastName: unknown) => String(lastName ?? "").trim().toLowerCase() === SIGNWELL_TEST_LAST_NAME;
 const NO_ESIGN = "E-signature is not turned on yet for real residents. Print the form, have it signed, and upload the signed copy to the Documents tab.";
 const swError = (r: { status: number; body: any }) =>
   r.body?.crm === "no_checkbox_fields" ? "SignWell did not create the accept/decline tick boxes for this test form. The test document was kept so support can look at it." :
@@ -215,7 +218,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   if (!UUID.test(ownerId) || rows.some((r: any) => String(r[ownerCol] ?? "") !== ownerId)) return json({ success: false, error: "These forms do not all belong to the same person." });
   const ownerRow = await supa.from(source === "resident" ? "resident" : "lead").select("last_name").eq("id", ownerId).maybeSingle();
   const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
-  if (provider !== "signwell") return json({ success: false, error: NO_ESIGN });
+  if (provider !== "signwell" || !isTestOwner((ownerRow.data as { last_name?: string } | null)?.last_name)) return json({ success: false, error: NO_ESIGN });
   const key = Deno.env.get("SIGNWELL_API_KEY");
   if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
@@ -336,7 +339,7 @@ Deno.serve(async (req) => {
     const ownerRow = await supa.from(ownerTable).select("last_name").eq("id", String(row[source === "resident" ? "resident_id" : "lead_id"] ?? "")).maybeSingle();
     const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
     // PandaDoc was cancelled (2027-01-01): a real record with no signed SignWell agreement sends nothing.
-    if (provider !== "signwell") return json({ success: false, error: NO_ESIGN });
+    if (provider !== "signwell" || !isTestOwner((ownerRow.data as { last_name?: string } | null)?.last_name)) return json({ success: false, error: NO_ESIGN });
     const key = Deno.env.get("SIGNWELL_API_KEY");
     if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
