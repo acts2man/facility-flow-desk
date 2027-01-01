@@ -163,6 +163,57 @@ export async function editContractorPayment(
 }
 
 /**
+ * What the "Correct amount" dialog needs: whether this payment may be corrected
+ * and, if so, the approved unpaid days and unapplied adjustments that could be
+ * added to it. Read-only.
+ */
+export async function getContractorPaymentCorrectionContext(paymentId) {
+  const { data, error } = await supabase.rpc('get_contractor_payment_correction_context', {
+    p_payment_id: paymentId,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Add approved, unpaid days and/or unapplied adjustments to ONE recorded
+ * payment (it stays one payment). There is NO amount argument: the database
+ * works the new amount out from the days and the pay rate, and never lowers it.
+ *
+ * Called TWICE by the dialog: dryRun true to show before/after, then false on
+ * confirm. The RPC defaults to a dry run too.
+ */
+export async function correctContractorPaymentAmount(
+  paymentId,
+  { timecardIds = [], adjustmentIds = [], reason },
+  { dryRun = true } = {},
+) {
+  const { data, error } = await supabase.rpc('correct_contractor_payment_amount', {
+    p_payment_id: paymentId,
+    p_timecard_ids: timecardIds,
+    p_adjustment_ids: adjustmentIds,
+    p_reason: reason,
+    p_dry_run: dryRun,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * The payout day for a pay period, for the Record Payment pay-date default.
+ * { found, pay_date, scheduled_pay_date, moved_back, why }. found = false when
+ * no pay period matches (the dialog then keeps today's date).
+ */
+export async function getPayoutDefaultPayDate(periodStart, periodEnd) {
+  const { data, error } = await supabase.rpc('payout_default_pay_date', {
+    p_period_start: periodStart,
+    p_period_end: periodEnd,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
  * The payment history table on the Payments screen.
  *
  * Goes through get_contractor_payments rather than reading the table, because

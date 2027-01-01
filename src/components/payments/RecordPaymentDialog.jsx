@@ -17,7 +17,7 @@ import {
   getPaymentsForPeriod, getActiveStaff,
   getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
   getOutstandingPayouts, getPaymentsForStaffPeriod, getCheckRegisterRowsByNumber,
-  getStaffDepositHolders,
+  getStaffDepositHolders, getPayoutDefaultPayDate,
 } from "@/lib/paymentsData";
 import { findDuplicateCheckDifferentAccount } from "@/lib/checkRegisterSearch";
 import { llcShortName } from "@/lib/llcLabel";
@@ -213,6 +213,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const [periodStart, setPeriodStart] = useState(row?.period_start || "");
   const [periodEnd, setPeriodEnd] = useState(row?.period_end || "");
   const [payDate, setPayDate] = useState(() => todayLA());
+  // Until the operator picks a date themselves, the pay date follows the PAYOUT DAY of the
+  // pay period (see payDateDefault below). Typing a date here ends that for good.
+  const [payDateTouched, setPayDateTouched] = useState(false);
   // The worker's file says how they are normally paid. 'live_check' is the
   // scheduling vocabulary; this dialog speaks the ledger's. A row carries the
   // worker's method with it as a first guess; once the enrolment at the
@@ -455,6 +458,20 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     if (methodTouched || !methodDefault.method) return;
     setMethod(methodDefault.method);
   }, [methodDefault.method, methodTouched]);
+
+  // The payout day for this pay period (business day before a weekend or bank holiday).
+  // Replaces "today", which gave one worker 12/14 and the rest 12/18 for the same payout.
+  const payoutDayQ = useQuery({
+    queryKey: ["payout-default-pay-date", periodStart, periodEnd],
+    queryFn: () => getPayoutDefaultPayDate(periodStart, periodEnd),
+    enabled: !!periodStart && !!periodEnd,
+    staleTime: 5 * 60 * 1000,
+  });
+  const payoutDay = payoutDayQ.data?.found ? payoutDayQ.data : null;
+  useEffect(() => {
+    if (payDateTouched) return;
+    setPayDate(payoutDay?.pay_date || todayLA());
+  }, [payoutDay?.pay_date, payDateTouched]);
 
   const selectedBank = (bankQ.data || []).find((b) => b.id === bankAccountId) || null;
   const selectedLlcName = (llcQ.data || []).find((l) => l.llc_id === llcId)?.name || null;
@@ -748,7 +765,13 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               </div>
               <div>
                 <Label className="text-xs">Pay date</Label>
-                <Input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+                <Input type="date" value={payDate} onChange={(e) => { setPayDateTouched(true); setPayDate(e.target.value); }} />
+                {payoutDay && !payDateTouched && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Payout day for this pay period
+                    {payoutDay.moved_back ? ` (moved back from ${payoutDay.scheduled_pay_date}: ${payoutDay.why})` : ""}.
+                  </p>
+                )}
               </div>
             </div>
             <p className="-mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
