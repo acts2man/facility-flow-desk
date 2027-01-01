@@ -226,7 +226,7 @@ export const ROLE_NAV_ACCESS = {
     "/security-dashboard", "/security-incidents", "/security-alerts",
     "/access-reviews", "/hipaa", "/audit-log",
     "/AccountingAuditLog", "/AdminUsers", "/system-health", "/data-audit", "/AdminSettings",
-    "/communications", "/ivr-system", "/call-recordings",
+    "/communications", "/team-chat", "/ivr-system", "/call-recordings",
   ],
 
   accounting_manager: [
@@ -297,6 +297,7 @@ export const ROLE_NAV_ACCESS = {
     "/documents",
     "/pending-activations",
     "/communications",
+    "/team-chat",
     "/pcp-override-report",
     "/crm-documentation",
     // Facilities group (mirrors TAB_CHILDREN.Facilities in tabAccessConfig.js)
@@ -402,6 +403,7 @@ export const ROLE_NAV_ACCESS = {
     "/partner-facilities",
     // Communications
     "/communications",
+    "/team-chat",
     "/crm-documentation",
   ],
 
@@ -430,6 +432,7 @@ export const ROLE_NAV_ACCESS = {
     "/documents",
     "/agent-metrics",
     "/communications",
+    "/team-chat",
   ],
 };
 
@@ -621,6 +624,7 @@ const TAB_ACCESS_PATHS = {
   ],
   "Communications": [
     "/communications",
+    "/team-chat",
     "/call-recordings",
     "/ivr-system",
     "/crm-documentation",

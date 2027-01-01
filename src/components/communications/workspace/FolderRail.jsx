@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import {
-  Inbox, Users, MessageSquare, User as UserIcon,
+  Inbox, Users, User as UserIcon,
   Send, Star, FileText, Mail, ChevronLeft, ChevronRight, Trash2, Ban, Folder,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
@@ -157,10 +157,6 @@ function RegularUserFolderRail({
       (t.assigned_to === user?.id || t.assigned_to === user?.email)
   ).length, [allThreads, user, isThreadUnread]);
 
-  const internalUnread = useMemo(() => allThreads.filter(
-    t => (t.source_channel === "internal" || t.department_key === "internal") && isThreadUnread(t)
-  ).length, [allThreads, isThreadUnread]);
-
   const teamUnread = useMemo(() => {
     if (!user?.department) return 0;
     return allThreads.filter(
@@ -194,13 +190,7 @@ function RegularUserFolderRail({
       )}
 
       <SectionHeader label="Workspace" />
-      <NavRow
-        label="Internal Chat"
-        icon={MessageSquare}
-        active={inboxMode === "internal"}
-        onClick={() => setInboxMode("internal")}
-        unread={internalUnread}
-      />
+      {/* Internal Chat has its own "Chat" item in the left menu (directly under Emails), so it is not a folder here. */}
       <NavRow
         label="Contacts"
         icon={UserIcon}

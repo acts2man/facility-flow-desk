@@ -179,7 +179,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
 
   const handleClick = (e) => {
     // Only close sidebar on mobile; don't close dropdown for Communications sub-items
-    const isCommunicationsSubItem = ["/communications", "/call-recordings", "/ivr-system"].includes(item.path);
+    const isCommunicationsSubItem = ["/communications", "/team-chat", "/call-recordings", "/ivr-system"].includes(item.path);
     if (!isCommunicationsSubItem) {
       onNavigate();
     }

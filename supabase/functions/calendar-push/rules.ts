@@ -35,14 +35,14 @@ export function payloadFor(r: Pick<DueReminder, "entry_id" | "kind" | "starts_at
 export type TaskPush = { id: string; user_id: string; body: string; url: string; devices: Device[] | null };
 
 // A task notification: one of the general sentences from privateTaskEmail.ts, or nothing at all.
-// Internal Chat uses the same queue with ONE fixed sentence (chat_push_on_message) and opens Communications.
+// Internal Chat uses the same queue with ONE fixed sentence (chat_push_on_message) and opens the Chat page.
 export const CHAT_SENTENCE = "You have a new chat message. Open the CRM.";
 
 export const CHAT_MENTION_SENTENCE = "You were mentioned in a chat. Open the CRM.";
 
 export function taskPayload(t: Pick<TaskPush, "id" | "body" | "url">): string | null {
   if (t.body === CHAT_SENTENCE || t.body === CHAT_MENTION_SENTENCE) {
-    return JSON.stringify({ title: "Chat", body: t.body, url: "/communications", tag: `chat-${t.id}` });
+    return JSON.stringify({ title: "Chat", body: t.body, url: "/team-chat", tag: `chat-${t.id}` });
   }
   if (!isPrivateSubject(t.body)) return null;
   const url = safeUrl(t.url);
