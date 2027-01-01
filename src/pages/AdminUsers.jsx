@@ -19,6 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { roleDisplayName } from "@/lib/permissions";
 import TaskRoutingConfigCard from "@/components/tasks/TaskRoutingConfigCard";
 import OverseerTrainingCard from "@/components/admin/OverseerTrainingCard";
+import { pickableFacilities } from "@/lib/facilityPicker";
 
 // Roles that require facility assignment
 // home_director / care_home_director removed: they are all-facility back-office
@@ -46,6 +47,17 @@ function FacilitySelector({ userEmail, userId, allFacilities, facilityAccessReco
   );
   const [selected, setSelected] = useState(current);
   const [open, setOpen] = useState(false);
+
+  // Retired homes (the closed bed lease program) are not offered for new
+  // assignment. A home this person ALREADY has stays listed (checked) so that
+  // saving never silently removes it. Nothing is deleted.
+  const pickable = useMemo(
+    () => pickableFacilities(
+      (allFacilities || []).filter(f => f.facility_type !== "bed_lease" || current.has(f.id)),
+      Array.from(current)
+    ),
+    [allFacilities, current]
+  );
 
   // Sync when external data changes
   useEffect(() => {
@@ -83,9 +95,9 @@ function FacilitySelector({ userEmail, userId, allFacilities, facilityAccessReco
         <div className="absolute z-50 mt-1 left-0 w-72 bg-background border rounded-lg shadow-lg p-3">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Assign Facilities</p>
           <div className="space-y-1.5 max-h-48 overflow-y-auto mb-3">
-            {allFacilities.length === 0 ? (
+            {pickable.length === 0 ? (
               <p className="text-xs text-muted-foreground py-2">No facilities found.</p>
-            ) : allFacilities.map(f => (
+            ) : pickable.map(f => (
               <label key={f.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-accent cursor-pointer">
                 <Checkbox
                   checked={selected.has(f.id)}
