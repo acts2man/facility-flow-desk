@@ -1,7 +1,6 @@
 import React from "react";
 import { Folder, Plus, Trash2 } from "lucide-react";
 import { useThreadDropTarget } from "./useThreadDropTarget";
-import SharedFoldersSection from "./SharedFoldersSection";
 
 // Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
@@ -107,12 +106,6 @@ export default function FoldersSection({
           />
         ))
       )}
-      <SharedFoldersSection
-        activeFolderId={activeFolderId}
-        activeViewType={activeViewType}
-        onSelectFolder={onSelectFolder}
-        onDropThreads={onDropThreads}
-      />
     </>
   );
 }

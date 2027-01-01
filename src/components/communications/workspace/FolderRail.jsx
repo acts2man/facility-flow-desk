@@ -7,6 +7,7 @@ import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
 import FoldersSection from "./FoldersSection";
+import { InboxFolders, SharedFolderNavContext } from "./SharedFoldersSection";
 import LlcInboxSection from "./LlcInboxSection";
 import { useThreadDropTarget } from "./useThreadDropTarget";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
@@ -188,6 +189,7 @@ function RegularUserFolderRail({
             onClick={() => setInboxMode("team")}
             unread={teamUnread}
           />
+          <InboxFolders dept={user.department} label={getDepartmentLabel(user.department)} />
         </>
       )}
 
@@ -300,6 +302,7 @@ export default function FolderRail({
   }
 
   return (
+    <SharedFolderNavContext.Provider value={{ activeFolderId, activeViewType, onSelectFolder, onDropThreads }}>
     <div className="h-full flex flex-col bg-card overflow-hidden">
       <div className="flex-1 min-h-0 overflow-y-auto">
         {variant === "supervisor" && (
@@ -387,5 +390,6 @@ export default function FolderRail({
         </button>
       </div>
     </div>
+    </SharedFolderNavContext.Provider>
   );
 }
