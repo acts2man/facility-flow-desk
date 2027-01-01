@@ -6,6 +6,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getDepartmentLabel } from "@/lib/departmentColors";
+import { useAuth } from "@/lib/AuthContext";
+import { getAccessibleDepartments } from "@/lib/threadAccess";
 import { useThreadDropTarget } from "./useThreadDropTarget";
 import {
   RULE_FIELDS, describeRule, validateRuleValue, flattenFolderTree, canNestUnder, folderPath,
@@ -33,17 +35,18 @@ function Row({ f, active, onSelect, onDropThreads, onAdd, onRules, onRename, onD
         onClick={onSelect}
         aria-current={active ? "true" : undefined}
         style={{ paddingLeft: 14 + f.depth * 14 }}
-        className={`relative flex-1 min-w-0 h-8 flex items-center gap-2 pr-20 rounded-md text-left text-[13px] cursor-pointer
+        className={`relative flex-1 min-w-0 h-8 flex items-center gap-2 pr-36 rounded-md text-left text-[13px] cursor-pointer
           ${active ? "bg-primary/10 text-primary font-semibold" : "text-foreground font-medium hover:bg-muted/60"}`}
       >
         <span aria-hidden className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full" style={{ background: active ? GOLD : "transparent" }} />
         <Folder className={`w-[15px] h-[15px] shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} />
         <span className="flex-1 truncate">{f.name}</span>
       </button>
-      <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+      <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center opacity-60 group-hover:opacity-100 focus-within:opacity-100">
         {canNestUnder(f) && (
           <button title="New subfolder" aria-label={`New subfolder in ${f.name}`} onClick={onAdd} className="w-5 h-6 flex items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><FolderPlus className="w-3.5 h-3.5" /></button>
         )}
+        <button title="Add rule: file new mail here automatically" aria-label={`Add rule for ${f.name}`} onClick={onRules} className="h-6 px-1 mr-0.5 flex items-center rounded text-[11px] font-medium text-primary hover:bg-primary/10">Add rule</button>
         <button title="Rules: file new mail here automatically" aria-label={`Rules for ${f.name}`} onClick={onRules} className="w-5 h-6 flex items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><Settings2 className="w-3.5 h-3.5" /></button>
         <button title="Rename" aria-label={`Rename ${f.name}`} onClick={onRename} className="w-5 h-6 flex items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><Pencil className="w-3.5 h-3.5" /></button>
         <button title="Delete folder" aria-label={`Delete ${f.name}`} onClick={onDelete} className="w-5 h-6 flex items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><Trash2 className="w-3.5 h-3.5" /></button>
@@ -124,11 +127,15 @@ export default function SharedFoldersSection({ activeFolderId, activeViewType, o
   const { data: rules = [] } = useQuery({ queryKey: FOLDER_RULES_KEY, queryFn: fetchFolderRules, refetchInterval: 60000 });
   const [rulesFor, setRulesFor] = useState(null);
 
+  const { user, functionalRole } = useAuth();
   const groups = useMemo(() => {
     const byDept = {};
+    // Every inbox this person can open gets its own heading and a New folder button,
+    // even before it has a first folder.
+    for (const d of getAccessibleDepartments(user, functionalRole)) byDept[d] ||= [];
     for (const r of rows) (byDept[r.department_key] ||= []).push(r);
     return Object.entries(byDept).map(([dept, list]) => ({ dept, list: flattenFolderTree(list) }));
-  }, [rows]);
+  }, [rows, user, functionalRole]);
 
   const refresh = async () => {
     await Promise.all([
@@ -152,11 +159,11 @@ export default function SharedFoldersSection({ activeFolderId, activeViewType, o
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">{getDepartmentLabel(dept)} folders</span>
             <button
               title="New folder (shared with everyone on this inbox)" aria-label={`New ${getDepartmentLabel(dept)} folder`}
-              className="w-5 h-5 flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted/60"
+              className="h-6 px-1.5 flex items-center gap-1 rounded text-[11px] font-medium text-primary hover:bg-primary/10"
               onClick={() => { const n = window.prompt(`New ${getDepartmentLabel(dept)} folder name (shared with everyone on this inbox)`); if (n) run(() => createSharedFolder(dept, n), "Folder created"); }}
-            ><Plus className="w-3.5 h-3.5" /></button>
+            ><Plus className="w-3.5 h-3.5" />New folder</button>
           </div>
-          {list.length === 0 && <div className="px-3.5 py-1 text-[12px] italic text-muted-foreground/70">No folders yet</div>}
+          {list.length === 0 && <div className="px-3.5 py-1 text-[12px] italic text-muted-foreground/70">No folders yet. Click New folder.</div>}
           {list.map((f) => (
             <Row
               key={f.id} f={f}

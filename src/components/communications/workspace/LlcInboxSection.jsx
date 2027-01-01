@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
-import { Building2 } from "lucide-react";
+import { Building2, ChevronDown, ChevronRight } from "lucide-react";
+import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { WORKFORCE_DEPARTMENT_KEY, llcInboxLabel } from "@/lib/llcSenders";
 
@@ -17,16 +18,6 @@ function UnreadBadge({ count, active }) {
     >
       {count > 99 ? "99+" : count}
     </span>
-  );
-}
-
-function SectionHeader({ label }) {
-  return (
-    <div className="px-3 pt-4 pb-1 first:pt-2">
-      <span className="comms-display text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">
-        {label}
-      </span>
-    </div>
   );
 }
 
@@ -80,12 +71,25 @@ export default function LlcInboxSection({ senders = [], allThreads = [], activeL
     return counts;
   }, [senders, allThreads, isThreadUnread]);
 
+  const [open, setOpen] = usePersistedBoolean("comms.llcInboxes.open", true);
   if (!senders.length) return null;
+  const totalUnread = Object.values(unreadByLlc).reduce((a, b) => a + b, 0);
+  const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
     <>
-      <SectionHeader label="LLCs" />
-      {senders.map((s) => (
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={open ? "Click to hide the LLC inboxes" : "Click to show the LLC inboxes"}
+        className="w-full px-3 pt-4 pb-1 flex items-center gap-1 text-left hover:text-foreground"
+      >
+        <Chevron className="w-3.5 h-3.5 text-muted-foreground" />
+        <span className="comms-display text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90 flex-1">LLCs</span>
+        {!open && totalUnread > 0 && <UnreadBadge count={totalUnread} />}
+      </button>
+      {open && senders.map((s) => (
         <NavRow
           key={s.llc_id}
           label={llcInboxLabel(s)}
