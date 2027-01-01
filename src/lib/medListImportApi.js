@@ -10,6 +10,12 @@ function unwrap({ data, error }) {
   return data;
 }
 
+/** True only while the owner has AI list reading switched on (database rule). Any error means off: the button stays hidden. */
+export async function medListReadEnabled() {
+  const { data, error } = await supabase.rpc("med_list_read_enabled");
+  return !error && data === true;
+}
+
 /** Upload (images over the size limit are shrunk first) and ask the AI to read it. Resolves { ok, import_id } or { ok:false, reason }. */
 export async function uploadAndReadList(residentId, file, scope) {
   let body = file;

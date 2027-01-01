@@ -17,7 +17,7 @@ export const BOTTLE_INSTRUCTIONS =
   '{ "is_bottle_label": boolean, "drug_name": string|null, "strength": string|null, "directions": string|null, ' +
   '"quantity": number|null, "refills_remaining": number|null, "rx_number": string|null, "pharmacy": string|null, ' +
   '"prescriber": string|null, "date_filled": "YYYY-MM-DD"|null, "discard_after": "YYYY-MM-DD"|null, ' +
-  '"days_supply": number|null, "legible": boolean, "confidence": "high"|"medium"|"low" }\n\n' +
+  '"days_supply": number|null, "unclear": string[], "legible": boolean, "confidence": "high"|"medium"|"low" }\n\n' +
   "RULES:\n" +
   "- drug_name: as printed (keep ER / XR / SR). strength: the strength printed (for example '500 mg'). directions: the SIG exactly " +
   "as printed (for example 'Take 1 tablet by mouth twice daily').\n" +
@@ -27,6 +27,8 @@ export const BOTTLE_INSTRUCTIONS =
   "is printed (a 2-digit year means 20xx); otherwise null.\n" +
   "- days_supply: only when 'days supply' is printed. Do NOT work it out from quantity and directions.\n" +
   "- Never read a patient name, address or date of birth: leave them out entirely.\n" +
+  "- unclear: the JSON key of EVERY value you could not read with certainty, even one letter or digit of it (for example " +
+  "[\"strength\"]). Set each of those values to null. Never return a best guess. Empty list only when everything printed is clear.\n" +
   "- legible: false when any part is smudged, cut off, curved away or too small to read with certainty; set unreadable values to null " +
   "and confidence to low. confidence: high when every returned value is clearly legible.\n" +
   "- If the photo is not a bottle label: is_bottle_label false, every value null, confidence low.";
@@ -44,9 +46,18 @@ export type BottleRead = {
   dateFilled: string | null;
   discardAfter: string | null;
   daysSupply: number | null;
+  /** Labels of the values that were printed but not readable (shown to the person, left blank). */
+  unclear: string[];
   legible: boolean;
   confidence: "high" | "medium" | "low";
 };
+
+const KEY_LABEL: Record<string, string> = {
+  drug_name: "drug", strength: "strength", directions: "directions", quantity: "quantity", refills_remaining: "refills",
+  rx_number: "Rx number", pharmacy: "pharmacy", prescriber: "prescriber", date_filled: "date filled",
+  discard_after: "expiration date", days_supply: "days of supply",
+};
+const ORDER_KEYS = ["drug_name", "strength", "directions"];
 
 const str = (v: unknown, max: number): string | null => {
   if (typeof v !== "string") return null;
@@ -75,12 +86,18 @@ export function parseBottleRead(rawText: string): BottleRead | null {
   let p: Record<string, unknown>;
   try { p = JSON.parse(cleaned); } catch { return null; }
   if (!p || typeof p !== "object") return null;
+  // A value the reader was not sure of is dropped here, whatever it sent for it. When it says it was unsure but not of what, the
+  // whole order (drug, strength, directions) is dropped: blank is safe, a guess is not.
+  const unclear = (Array.isArray(p.unclear) ? p.unclear : []).filter((k): k is string => typeof k === "string" && Object.hasOwn(KEY_LABEL, k));
+  const unsure = p.legible === false || p.confidence !== "high";
+  if (unsure && unclear.length === 0 && ORDER_KEYS.every((k) => p[k] !== null && p[k] !== undefined)) unclear.push(...ORDER_KEYS);
+  for (const k of unclear) p[k] = null;
   const isLabel = p.is_bottle_label === true;
   const rx = str(p.rx_number, 40);
   const conf = p.confidence === "high" || p.confidence === "medium" ? p.confidence : "low";
   const empty: BottleRead = {
     isLabel: false, drugName: null, strength: null, directions: null, quantity: null, refills: null, rxNumber: null,
-    pharmacy: null, prescriber: null, dateFilled: null, discardAfter: null, daysSupply: null, legible: false, confidence: "low",
+    pharmacy: null, prescriber: null, dateFilled: null, discardAfter: null, daysSupply: null, unclear: [], legible: false, confidence: "low",
   };
   if (!isLabel) return empty;
   return {
@@ -91,6 +108,7 @@ export function parseBottleRead(rawText: string): BottleRead | null {
     pharmacy: str(p.pharmacy, 200), prescriber: str(p.prescriber, 200),
     dateFilled: realDate(p.date_filled), discardAfter: realDate(p.discard_after),
     daysSupply: (() => { const d = whole(p.days_supply, 1000); return d && d >= 1 ? d : null; })(),
+    unclear: [...new Set(unclear)].map((k) => KEY_LABEL[k]),
     legible: p.legible !== false, confidence: conf,
   };
 }

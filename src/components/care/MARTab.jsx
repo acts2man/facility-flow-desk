@@ -19,8 +19,9 @@ import MedListImportCard from "@/components/care/MedListImportCard";
 import MarPrintMenu from "@/components/care/MarPrintMenu";
 import MarChecksCard from "@/components/care/MarChecksCard";
 import BottleScanCard from "@/components/care/BottleScanCard";
-import { MedicationExtraFields, MedicationExtraDetails } from "@/components/care/MedicationExtraFields";
-import { MED_EXTRA_DEFAULTS, medFieldsFromRow, buildMedFieldsPayload, omitMedExtras } from "@/lib/medicationFields";
+import MedicationFormFields, { EMPTY_MED, medFormReady } from "@/components/care/MedicationFormFields";
+import { MedicationExtraDetails } from "@/components/care/MedicationExtraFields";
+import { medFieldsFromRow, buildMedFieldsPayload, newMedicationRow } from "@/lib/medicationFields";
 import RepositioningCard from "@/components/care/RepositioningCard";
 import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import useFormDraft from "@/hooks/useFormDraft";
@@ -48,7 +49,7 @@ const LOG_STATUS = {
   refused: { label: "Refused", color: "bg-red-50 text-red-700 border-red-200",             icon: XCircle },
 };
 
-const emptyMed = { medication_name: "", dosage: "", frequency: "", route: "oral", prescribing_physician: "", start_date: "", end_date: "", status: "active", ...MED_EXTRA_DEFAULTS };
+const emptyMed = EMPTY_MED;
 const emptyLog = { administered_by: "", administered_at: "", status: "given", notes: "" };
 
 function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
@@ -121,56 +122,6 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
     </Dialog>
     {guard.prompt}
     </>
-  );
-}
-
-// Shared medication form fields — used by both the Add and Edit dialogs so the
-// field set never drifts. `showStatus` adds the active/discontinued selector
-// (Edit only; new meds default to active).
-function MedicationFormFields({ form, setForm, showStatus = false }) {
-  const f = (field) => (e) => setForm({ ...form, [field]: e.target.value });
-  return (
-    <div className="space-y-3">
-      <div>
-        <Label>Medication Name *</Label>
-        <Input value={form.medication_name} onChange={f("medication_name")} />
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div><Label>Dosage *</Label><Input value={form.dosage} onChange={f("dosage")} placeholder="e.g. 10mg" /></div>
-        <div><Label>Frequency *</Label><Input value={form.frequency} onChange={f("frequency")} placeholder="e.g. Twice daily" /></div>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <Label>Route *</Label>
-          <Select value={form.route} onValueChange={v => setForm({ ...form, route: v })}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {["oral","injection","topical","inhaled","sublingual","rectal","transdermal","other"].map(r => (
-                <SelectItem key={r} value={r} className="capitalize">{r}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div><Label>Prescribing Physician</Label><Input value={form.prescribing_physician} onChange={f("prescribing_physician")} placeholder="Dr. name" /></div>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div><Label>Start Date *</Label><Input type="date" value={form.start_date} onChange={f("start_date")} /></div>
-        <div><Label>End Date</Label><Input type="date" value={form.end_date} onChange={f("end_date")} /></div>
-      </div>
-      <MedicationExtraFields form={form} setForm={setForm} />
-      {showStatus && (
-        <div>
-          <Label>Status</Label>
-          <Select value={form.status} onValueChange={v => setForm({ ...form, status: v })}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="active">Active</SelectItem>
-              <SelectItem value="discontinued">Discontinued</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -406,16 +357,7 @@ export default function MARTab({ residentId }) {
   });
 
   const addMutation = useMutation({
-    mutationFn: () => base44.entities.Medication.create({
-      ...omitMedExtras(form),
-      ...buildMedFieldsPayload(form),
-      resident_id: residentId,
-      // Blank dates must be null, not "" — a Postgres date column rejects "".
-      // end_date blank = ongoing medication. start_date is required by the
-      // Save guard, but null-guard it defensively too.
-      start_date: form.start_date || null,
-      end_date: form.end_date || null,
-    }),
+    mutationFn: () => base44.entities.Medication.create(newMedicationRow(form, residentId)),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
       addDraft.clear();
@@ -434,7 +376,7 @@ export default function MARTab({ residentId }) {
       <PharmacyCard residentId={residentId} />
       <MedListImportCard residentId={residentId} />
       <MarChecksCard medications={active} />
-      <BottleScanCard residentId={residentId} medications={medications} canEdit={canManage} />
+      <BottleScanCard residentId={residentId} medications={medications} canEdit={canEditMed} />
       <RepositioningCard residentId={residentId} />
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
@@ -483,7 +425,7 @@ export default function MARTab({ residentId }) {
             <Button variant="outline" onClick={addGuard.requestClose}>Cancel</Button>
             <Button
               onClick={() => addMutation.mutate()}
-              disabled={!form.medication_name || !form.dosage || !form.frequency || !form.route || !form.start_date || addMutation.isPending}
+              disabled={!medFormReady(form) || addMutation.isPending}
             >
               {addMutation.isPending ? "Saving..." : "Add Medication"}
             </Button>

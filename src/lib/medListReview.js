@@ -57,6 +57,7 @@ export function readFailureText(reason) {
     case "rate_limited": return "Too many lists were read just now. Try again in a little while.";
     case "file_too_large": return "That file is too big. Upload a smaller one.";
     case "not_configured": return "AI reading is not set up yet. Tell the CRM team.";
+    case "switched_off": return "Medication list reading is not turned on yet.";
     case "not_allowed": return "Only people who can edit the MAR can upload a medication list.";
     default: return "The list could not be read. Try again, or change the MAR by hand.";
   }
