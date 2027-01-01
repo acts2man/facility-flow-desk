@@ -2,7 +2,7 @@
  * submit-wrap-packet (Supabase Edge Function)
  *
  * Assembles a MasterCare resident's "wrap packet" (a set of uploaded documents)
- * and emails it to MasterCare via Resend. Invoked from the React app through the
+ * and emails it to MasterCare as PROTECTED email (Paubox). Invoked from the React app through the
  * strangler dispatcher in src/api/base44Client.js:
  *
  *   base44.functions.invoke("submitWrapPacket", { resident_id, recipient_override })
@@ -14,22 +14,18 @@
  *   - src/components/activation/ActivationSteps.jsx  (Step6Summary, wizard finalize)
  *
  * WHY AN EDGE FUNCTION (not an RPC): sending mail with file attachments requires
- * outbound network egress (mint signed Storage URLs, POST to Resend). A
+ * outbound network egress (fetch the files, POST to Paubox). A
  * Postgres RPC cannot do that — the same reason crm-send-messages and
  * send-mc-notification are edge functions. The previous wiring pointed
  * submitWrapPacket at a `submit_wrap_packet` RPC, which is why the send errored.
  *
- * MEMORY MODEL (why we attach by reference, not by value): an earlier version
- * downloaded every document into a Uint8Array, base64-encoded it (+33%), held
- * all of them in one attachments array, then JSON.stringify'd the whole payload
- * for Resend — peak memory ≈ raw bytes + base64 + JSON copy. Scanned PDFs blew
- * the edge function's ~150MB ceiling ("Memory limit exceeded", HTTP 546). We now
- * mint a short-lived service-role SIGNED URL per document and hand Resend the URL
- * via the attachment `path` field; Resend fetches the bytes itself. The function
- * holds only URLs + small metadata, so memory stays flat regardless of doc size.
- * A pre-send size check (HEAD content-length, summed) guards Resend's 40MB total
- * cap: if the packet is too large to attach, we email the signed download links
- * in the body instead so MasterCare still receives every document.
+ * PROTECTED EMAIL (2026-12-31). The packet is health information, so it only ever goes through the protected email
+ * service (_shared/pauboxSend.ts), from and back to billing@secure.sacseniorcarecrm.com. If that service is off, not
+ * connected or refuses, nothing is sent; there is no other route.
+ *
+ * SIZE: the protected service takes the files themselves, up to 20 MB per email. The documents are measured first
+ * (HEAD) and the download stops at the cap, so memory stays bounded. A packet over the cap is sent, still protected,
+ * with signed download links in the body instead, so MasterCare receives every document.
  *
  * CONTRACT (read by both call sites' handlers):
  *   Request  body : { resident_id: uuid, recipient_override?: string }
@@ -63,12 +59,8 @@
  *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY — auto-injected; service role is used
  *     for all DB + Storage access (read documents, mint signed URLs, stamp
  *     resident, write the alert).
- *   RESEND_API_KEY — the Resend send key (same key the other senders use).
- *   WRAP_PACKET_FROM_EMAIL (optional) — overrides the From header entirely. When
- *     unset, the From is facility-branded: display name = the resident's care_home
- *     name, sending address = billing@sacseniorcarecrm.com (verified domain). The
- *     override domain must also be a Resend-verified sending domain.
- *   WRAP_PACKET_REPLY_TO (optional) — overrides the Reply-To.
+ *   PAUBOX_API_KEY — the protected email key (same key crm-send-messages uses).
+ *   The From shows the care home's name; the address is always the protected billing address.
  */
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -79,6 +71,8 @@ import {
   ownStorageHost,
   parseOwnStorageObject,
 } from "../_shared/wrapPacketGuards.ts";
+import { MAX_PROTECTED_ATTACHMENT_BYTES, type PauboxFile, secureTwin } from "../_shared/pauboxMail.ts";
+import { fetchPauboxFiles, protectedBlocker, sendProtected } from "../_shared/pauboxSend.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -99,22 +93,13 @@ const OTHER_TYPE = "wrap_packet_other";
 
 // Billing always gets a copy, mirroring the MasterCare move-in notification.
 const BCC = "Billing@sacseniorcarecrm.com";
-// The verified sending address. The display name is set per-facility at send
-// time (care_home.name); this is the fallback when no facility name resolves.
+// The display name is the care home's; this address becomes billing@secure... on the way out (buildPauboxMessage), and
+// replies come back to it.
 const SENDER_EMAIL = "billing@sacseniorcarecrm.com";
-const DEFAULT_FROM = `Sacramento Senior Care Billing <${SENDER_EMAIL}>`;
-const DEFAULT_REPLY_TO = "billing@inbox.sacseniorcarecrm.com";
 
-// Build a facility-branded RFC 5322 From header: `Display Name <email>` with the
-// verified sending domain unchanged. The display name is quoted when it contains
-// characters that would break the header (commas, quotes, angle brackets, etc.).
-function facilityFrom(displayName: string): string {
-  const name = (displayName || "").replace(/[\r\n]+/g, " ").trim();
-  if (!name) return DEFAULT_FROM;
-  const needsQuote = /[",<>@()\[\]:;\\]/.test(name);
-  const safe = needsQuote ? `"${name.replace(/(["\\])/g, "\\$1")}"` : name;
-  return `${safe} <${SENDER_EMAIL}>`;
-}
+// Characters that would break the From header become spaces.
+const headerName = (name: string) =>
+  name.replace(/[\r\n",<>@()\[\]:;\\]+/g, " ").replace(/\s+/g, " ").trim() || "Sacramento Senior Care Billing";
 
 // Format an ISO/Y-M-D date string as "Month D, YYYY". Parses the calendar parts
 // directly (no Date timezone math) so a stored "1940-05-03" never drifts a day.
@@ -163,21 +148,15 @@ function attachmentName(doc: Record<string, unknown>): string {
   return cleaned || "document";
 }
 
-// Signed URLs live long enough for Resend to fetch attachments AND for the
-// human "links in the body" fallback to remain downloadable for a week.
+// Long enough for the "links in the body" fallback to stay downloadable for a week.
 const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
-// Stay safely under Resend's 40MB total-email cap. Above this (when sizes are
-// known) we email signed download links instead of inline attachments.
-const SAFE_TOTAL_BYTES = 38 * 1024 * 1024;
-
-// Mint a short-lived signed URL the email provider can fetch directly — no bytes
-// pass through this function. Works for public AND private buckets. Only a
+// Mint a signed URL for one document. Works for public AND private buckets. Only a
 // Storage object on THIS project, in one of the wrap-packet buckets, is ever
 // signed (parseOwnStorageObject); anything else — another host, another bucket,
 // a URL that is not a Storage object at all — is refused (null), where it used
 // to be used as-is or signed in any bucket. The signed link itself must be a
-// sign/ link on this project's host before it is fetched or handed to Resend.
+// sign/ link on this project's host before it is fetched or mailed.
 async function signedUrlForDocument(
   supabase: ReturnType<typeof createClient>,
   supabaseUrl: string,
@@ -202,8 +181,8 @@ async function signedUrlForDocument(
 }
 
 // Best-effort byte size of a URL via a HEAD request. Returns null when the
-// server doesn't report content-length (we then attempt to attach anyway and
-// let Resend enforce its own cap). No response body is read — memory stays flat.
+// server doesn't report content-length (the download itself is then capped).
+// No response body is read.
 async function contentLength(url: string): Promise<number | null> {
   try {
     const resp = await fetch(url, { method: "HEAD" });
@@ -250,12 +229,9 @@ Deno.serve(async (req) => {
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const resendKey = Deno.env.get("RESEND_API_KEY");
+    const pauboxKey = (Deno.env.get("PAUBOX_API_KEY") ?? "").trim();
     if (!supabaseUrl || !serviceKey) {
       return json({ success: false, error: "Server misconfigured: missing Supabase service-role env." });
-    }
-    if (!resendKey) {
-      return json({ success: false, error: "Server misconfigured: missing RESEND_API_KEY." });
     }
 
     const supabase = createClient(supabaseUrl, serviceKey);
@@ -366,7 +342,11 @@ Deno.serve(async (req) => {
       });
     }
 
-    // ── Mint a signed URL per document (no bytes flow through this function) ────
+    // ── This packet always goes out protected. If it cannot, nothing is sent. ────
+    const blocked = await protectedBlocker(supabase, pauboxKey, [recipient]);
+    if (blocked) return json({ success: false, error: blocked });
+
+    // ── Mint a signed URL per document ──────────────────────────────────────────
     const docRefs: { filename: string; url: string }[] = [];
     for (const d of selected) {
       const url = await signedUrlForDocument(supabase, supabaseUrl, String(d.file_url));
@@ -379,23 +359,19 @@ Deno.serve(async (req) => {
       docRefs.push({ filename: attachmentName(d), url });
     }
 
-    // ── Size guard for Resend's 40MB total cap (Option 4 safety valve) ──────────
-    // Sum known content-lengths. Only switch to body-links when we KNOW the total
-    // exceeds the safe threshold; if any size is unknown we still attempt to
-    // attach and let Resend enforce its own limit.
+    // ── Size: attach up to the protected service's cap, otherwise links in the body ─
     let knownTotal = 0;
-    let anyUnknownSize = false;
-    for (const ref of docRefs) {
-      const len = await contentLength(ref.url);
-      if (len == null) anyUnknownSize = true;
-      else knownTotal += len;
+    for (const ref of docRefs) knownTotal += (await contentLength(ref.url)) ?? 0;
+    let files: PauboxFile[] = [];
+    let tooLargeToAttach = knownTotal > MAX_PROTECTED_ATTACHMENT_BYTES;
+    if (!tooLargeToAttach) {
+      const got = await fetchPauboxFiles(docRefs.map((r) => ({ fileName: r.filename, url: r.url })));
+      if (got.ok) files = got.files;
+      else if (got.tooBig) tooLargeToAttach = true;
+      else return json({ success: false, error: `Could not open a document (${got.fileName}). Re-upload it and try again. Nothing was sent.` });
     }
-    const tooLargeToAttach = !anyUnknownSize && knownTotal > SAFE_TOTAL_BYTES;
 
-    // ── Compose + send via Resend ───────────────────────────────────────────────
-    // Default path: hand Resend the signed URLs as `path` attachments — it fetches
-    // each file itself, so no bytes are held here. Fallback: when the packet is
-    // provably over Resend's cap, email the signed links in the body instead.
+    // ── Compose + send ──────────────────────────────────────────────────────────
     const residentName =
       `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident";
     // Name/address resolve from care_home when present, else the facility row.
@@ -404,10 +380,6 @@ Deno.serve(async (req) => {
     const facilityName = String(careHome?.name || facility?.name || "").trim();
     const facilityAddress = String(careHome?.address || facility?.address || "").trim();
     const subject = `Wrap Packet — ${residentName}`;
-
-    const attachments = tooLargeToAttach
-      ? undefined
-      : docRefs.map((ref) => ({ filename: ref.filename, path: ref.url }));
 
     // Resident + facility detail block. Each line is omitted when its value is
     // empty — never a label with no value.
@@ -432,7 +404,7 @@ Deno.serve(async (req) => {
       ? ["", "Other Documents Attached:", ...otherNames.map((n) => `- ${n}`)]
       : [];
 
-    // Body-links fallback (packet provably over Resend's cap): same wording, with
+    // Body-links fallback (packet over the 20 MB cap): same wording, with
     // the signed download links appended so every document is still delivered.
     const linksSection = tooLargeToAttach
       ? [
@@ -454,42 +426,17 @@ Deno.serve(async (req) => {
       ...otherSection,
       ...linksSection,
       "",
-      `Please send all communications for this resident to: ${BCC}`,
+      `Please send all communications for this resident to: ${secureTwin(BCC)}`,
       "",
       "Thank you,",
       signature,
     ].join("\n");
 
-    const from = Deno.env.get("WRAP_PACKET_FROM_EMAIL") || facilityFrom(facilityName);
-    const replyTo = Deno.env.get("WRAP_PACKET_REPLY_TO") || DEFAULT_REPLY_TO;
-
-    const sendResp = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from,
-        to: [recipient],
-        bcc: [BCC],
-        reply_to: replyTo,
-        subject,
-        text,
-        // Omit the key entirely in the body-links fallback.
-        ...(attachments ? { attachments } : {}),
-      }),
+    const out = await sendProtected({
+      db: supabase, apiKey: pauboxKey, source: "submit-wrap-packet",
+      message: { from: SENDER_EMAIL, fromName: headerName(facilityName), to: [recipient], bcc: [BCC], subject, text, files },
     });
-
-    if (!sendResp.ok) {
-      const detail = await sendResp.text().catch(() => "");
-      console.error(`[submit-wrap-packet] Resend failed ${sendResp.status}: ${detail}`);
-      return json({
-        success: false,
-        error: `Email provider rejected the send (HTTP ${sendResp.status}).` +
-          (detail ? ` ${detail.slice(0, 300)}` : ""),
-      });
-    }
+    if (!out.ok) return json({ success: false, error: out.error });
 
     // ── Best-effort: stamp the resident + log an info alert ──────────────────────
     // The email is the canonical action; a stamp/alert failure must NOT report the

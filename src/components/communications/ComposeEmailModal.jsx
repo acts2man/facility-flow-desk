@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles, Maximize2, Minimize2 } from "lucide-react";
+import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles, Maximize2, Minimize2, ExternalLink } from "lucide-react";
+import ExternalWindowPortal from "./workspace/ExternalWindowPortal";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
@@ -177,6 +178,27 @@ export default function ComposeEmailModal({
   const [attachments, setAttachments] = useState([]); // [{ name, url, uploading }]
   // Expanded (~1100px x 85vh) window; remembered per user in browser storage.
   // The toggle is hidden below 768px (CSS), so phones are unchanged.
+  // Drag-to-move (no dim backdrop, so the inbox stays usable behind) and
+  // "open in its own window" for a second screen.
+  const [dragPos, setDragPos] = useState(null); // {x,y} top-left, null = centered
+  const [poppedOut, setPoppedOut] = useState(false);
+  const cardRef = useRef(null);
+  const startDrag = (e) => {
+    if (poppedOut || e.button !== 0 || e.target.closest("button")) return;
+    const rect = cardRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const dx = e.clientX - rect.left, dy = e.clientY - rect.top;
+    const move = (ev) => {
+      const w = rect.width;
+      const x = Math.min(Math.max(ev.clientX - dx, 80 - w), window.innerWidth - 80);
+      const y = Math.min(Math.max(ev.clientY - dy, 0), window.innerHeight - 40);
+      setDragPos({ x, y });
+    };
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    e.preventDefault();
+  };
   const [expanded, setExpanded] = useState(() => readComposeExpanded(actualUser?.id));
   function toggleExpanded() {
     setExpanded(prev => {
@@ -538,35 +560,52 @@ export default function ComposeEmailModal({
     display: "flex", alignItems: "center", justifyContent: "center",
   };
 
-  return (
+  const windowShell = (content) => poppedOut ? (
+    <ExternalWindowPortal
+      title="New Email"
+      onClosed={() => setPoppedOut(false)}
+    >
+      <div className={themeClass} style={{ height: "100vh", background: "hsl(var(--background))", display: "flex" }}>
+        {content}
+      </div>
+    </ExternalWindowPortal>
+  ) : (
     <div
       className={themeClass}
       style={{
         position: "fixed", inset: 0, zIndex: 9999,
-        background: "rgba(0,0,0,0.55)",
+        // No dim backdrop and clicks pass through, so the inbox behind stays usable.
+        pointerEvents: "none",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}
-      // No backdrop-click close: a drag-select that ends outside the card
-      // fires `click` on this element (the common ancestor) and used to close
-      // the window. It closes only from the X or Cancel.
     >
+      {content}
+    </div>
+  );
+
+  return windowShell(
       <div
+        ref={cardRef}
         className={`compose-modal-card${expanded ? " is-expanded" : ""}`}
         style={{
           background: "hsl(var(--card))",
           borderRadius: "0.75rem",
           border: "1px solid var(--comms-hairline, hsl(var(--border)))",
           boxShadow: "var(--comms-elev, 0 20px 60px rgba(0,0,0,0.25))",
-          width: "660px", maxWidth: "95vw",
-          maxHeight: "90vh",
+          width: poppedOut ? "100%" : "660px", maxWidth: poppedOut ? "100%" : "95vw",
+          maxHeight: poppedOut ? "100vh" : "90vh",
+          height: poppedOut ? "100vh" : undefined,
           display: "flex", flexDirection: "column",
           overflow: "hidden",
+          pointerEvents: "auto",
+          ...(dragPos && !poppedOut ? { position: "fixed", left: dragPos.x, top: dragPos.y } : {}),
         }}
       >
         {/* Ambient sheen — faint luminous edge along the top of the window */}
         <div aria-hidden style={{ height: "1px", flexShrink: 0, background: "var(--comms-ambient)" }} />
-        {/* Header */}
-        <div style={{
+        {/* Header (drag here to move the window) */}
+        <div onMouseDown={startDrag} title={poppedOut ? undefined : "Drag to move"} style={{
+          cursor: poppedOut ? "default" : "move",
           display: "flex", alignItems: "center", justifyContent: "space-between",
           padding: "1rem 1.25rem 0.75rem",
           borderBottom: "1px solid hsl(var(--border))",
@@ -576,6 +615,21 @@ export default function ComposeEmailModal({
             New Email
           </h2>
           <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+            {!poppedOut && (
+              <button
+                type="button"
+                onClick={() => setPoppedOut(true)}
+                title="Open in its own window (for a second screen)"
+                aria-label="Open in its own window"
+                style={{
+                  padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+                  background: "transparent", cursor: "pointer",
+                  color: "hsl(var(--muted-foreground))", display: "flex", alignItems: "center",
+                }}
+              >
+                <ExternalLink style={{ width: "1rem", height: "1rem" }} />
+              </button>
+            )}
             <button
               type="button"
               className="compose-expand-btn"
@@ -875,6 +929,5 @@ export default function ComposeEmailModal({
           </div>
         </div>
       </div>
-    </div>
   );
 }

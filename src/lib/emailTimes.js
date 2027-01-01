@@ -68,9 +68,10 @@ export function searchableDateText(value) {
  * the sender address and the date/time all count, so staff can find a code
  * email that has no resident name in it by typing the sender or the day.
  */
-export function threadMatchesSearch(thread, name, query) {
-  const q = String(query || "").trim().toLowerCase();
-  if (!q) return true;
+export function threadMatchesSearch(thread, name, query, bodyHitIds) {
+  const words = searchWords(query);
+  if (!words.length) return true;
+  if (bodyHitIds && bodyHitIds.has(thread?.id)) return true;
   const hay = [
     name,
     thread?.subject,
@@ -78,7 +79,19 @@ export function threadMatchesSearch(thread, name, query) {
     threadSenderEmail(thread),
     searchableDateText(thread?.last_message_at),
   ].filter(Boolean).join(" \n ").toLowerCase();
-  return hay.includes(q);
+  // Every typed word must appear somewhere (any order), like Gmail.
+  return words.every((w) => wordInText(w, hay));
+}
+
+/** A word of 2+ letters matches anywhere; a one-letter word must stand alone (so "J" does not match every email). */
+export function wordInText(w, hay) {
+  if (w.length > 1) return hay.includes(w);
+  return new RegExp(`(^|[^a-z0-9])${w.replace(/[^a-z0-9]/g, "\\$&")}([^a-z0-9]|$)`).test(hay);
+}
+
+/** Lower-cased words typed in a search box ("Jane Doe BILL" -> ["j","white","bill"]). */
+export function searchWords(query) {
+  return String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
 }
 
 /**

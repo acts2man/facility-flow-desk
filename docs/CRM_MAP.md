@@ -415,14 +415,14 @@ ledger). Their real columns are in `docs/agent/context/db-baseline.json`; use `a
    the card moves on to Submit Referral Packet.
    **Ask Navigator for update (migration `20261229013000`, owner ask 2026-12-28):** once the Wrap is submitted and
    before it is approved, the MasterCare Long-Term card shows "Ask Navigator for update" when a Navigator email is saved
-   (`NavigatorUpdateButton`). It emails the saved Navigator (CC senioradvisors@ and residentservices@ inboxes, Reply-To
+   (`NavigatorUpdateButton`). It emails the saved Navigator as a protected email (CC senioradvisors@ and residentservices@ at `secure.`, Reply-To
    senioradvisors@) asking where the case stands and whether any other documents are needed, via edge function
    `mc-navigator-update` (declared in `config.toml`, `verify_jwt` on; same five roles and the same caller check as
    `mc-referral-send`). The recipient is never a request parameter. Preview first; "Test: send it only to me" sends only
    to the sender's login email with a [TEST] banner. A real send is refused until the function secret
    `MC_REFERRAL_LIVE_SEND` is `on`. The record is written only by `mc_lt_record_navigator_update()` (service_role only):
    a real send is a `followup_attempt` (it closes the open follow-up task and restarts its clock; escalation unchanged),
-   a test is a `note`. Retries reuse the send id (Idempotency-Key `mcnav-...`), so one press never emails twice.
+   a test is a `note`. Retries reuse the send id (send key `mcnav-...`), so one press never emails twice.
    **Anthem eligibility proof (migration `20261228224100`, owner decision 2026-12-28):** at Verify Anthem eligibility
    the card's "Anthem eligibility proof" block lists what the Availity screenshot must show (active, Anthem, name and
    DOB, the Transaction ID line) and takes the upload (or a pasted screenshot, Ctrl+V in its paste box) as lead document type `anthem_eligibility_proof` (own-folder CHECK,
@@ -1317,14 +1317,14 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 
 ### 6.7 Communications
 
-<<<<<<< HEAD
+**Inbox search reads the whole mailbox on the server (2027-01-01).** The search box used to match the typed text as one exact phrase against only the loaded threads' subject, preview, sender and date, so a resident name plus "bill" found nothing even though the emails were in the Billing inbox. Now every typed word must appear (any order; a one-letter word such as "J" must stand alone) and the page (`Communications.jsx`) asks `communication_search_threads(query, inbox_type, department_key, department_inbox_id, limit, offset)` (migration `20270104110000`) for every thread of the inbox being viewed, not just the newest loaded ones, with a "Show more matches" button (200 at a time, up to 1,000). The function is SECURITY DEFINER but applies the same rule as the `communication_thread` policy (`can_file_incident_report()` + `email_thread_visible()` with `email_my_scope()`), and the rows still go through `filterThreadsByAccess`. It reads `communication_message_search` (one lower-cased row per message: sender, recipients, subject, first 10,000 characters of the body; trigram index; kept by trigger `trg_communication_message_search_sync`; RLS on, no client grant). A separate table is used so the index build never blocks inbound mail. Proof: `bash supabase/tests/email_search_all/run.sh`. The right-hand panel toggle is a chevron tab on the divider plus "Hide right panel / Show right panel" in the action bar, and a thin "Details" tab when it is closed.
+
+**New Email window can be dragged and opened in its own window (2027-01-01).** The New Email window (`ComposeEmailModal`) no longer dims or locks the page: drag it by its title bar, and the "Open in its own window" button moves it into a separate browser window (second screen) through `ExternalWindowPortal` (`src/components/communications/workspace/`). The reply / forward window (`PopoutCompose`) has the same real pop-out. The composer is moved, not rebuilt, so the draft, attachments and the Protected box and its rules stay exactly as they were. If the browser blocks the popup the window stays where it is.
 > **Internal Chat unread (added 2027-01-01, migration `20270104093000`).** `chat_read_state` (RLS on, no client grant) + `chat_unread_counts()` / `chat_mark_read(thread)`: SECURITY DEFINER, real `auth.uid()`, active logins only, participants only (same rule as `isInternalParticipant`), own rows only. The blue count beside Communications in the menu (`ChatUnreadBadge`) reads it; opening a chat in `Communications.jsx` marks it read. No message text is returned.
-=======
 > **Internal Chat phone notifications (added 2027-01-01).** Sending an internal chat message (`communication_message`, direction `internal`) fires trigger `trg_chat_push_on_message` (migration `20270104090200`), which queues ONE phone notification per other participant into `task_push_queue` (url `/communications`, widened by `20270104090100`): "You have a new chat message. Open the CRM." No name, resident or text. Only participants (thread `participant_ids` or creator) with an ACTIVE login and phone notifications turned on; never the sender; a sentence still waiting is not queued twice; a failure is a WARNING and never stops the send. `calendar-push` sends it (`taskPayload` in `rules.ts` accepts that one sentence, title "Chat"). Chat threads are still private to participants by `email_recipient_access()` / `isInternalParticipant`. Live use on 2027-01-01: 2 threads, 3 messages ever.
 
 > **Internal Chat is live and instant (added 2027-01-01, migration `20270104120100`).** The trigger now also calls `calendar-push` (action `send_tasks`, scheduler token from Vault, via pg_net after commit) so the phone buzzes in seconds; the 5-minute sweep stays as the backup. In the open CRM, `NewEmailNotificationsProvider` also subscribes to `direction=internal` inserts (Realtime): for a participant (`isInternalParticipant`, rules in `src/lib/chatAlerts.js`) it refreshes the chat list, the open thread and the unread badge at once and shows the same pop-up, chime and desktop notification the email alert uses (same per-person desktop toggle), with generic text only (no name, resident or message text); nothing for your own message or the chat you have open.
 
->>>>>>> origin/main
 
 **Open team inbox is read in full (2026-12-31).** `Communications.jsx` loads the newest 500 threads (supervisors, all inboxes together) or 300 (one department); a quiet inbox such as Placement therefore showed a supervisor only 23 threads while 665 exist. When a team inbox is open, a second query (`comm-threads-dept-full`) pages through every thread of that department (only one the viewer may open), merged before the same `filterThreadsByAccess` check. No access rule changed. The phone bell count was already limited to seats that can open Alerts (PR 2062); lead SLA tasks (PR 1975) are live for both placement agents.
 - **Emails linked to a home, and links that open the exact email (2026-12-31).** In the inbox details panel, beside Linked
@@ -1356,8 +1356,16 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   address. **It fails closed:** no key (`PAUBOX_API_KEY` function secret), a company inbox (no secure address yet), a file outside our storage or
   over 20 MB in total, or a refusal from Paubox means the email is not sent; it never falls back to Resend. The saved message
   carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. An open email that used a secure address shows a **Protected** badge beside its time. Free plan: 100 a day and
-  1,000 a month, every recipient counted. Only mail sent through `crm-send-messages` is covered: invoices, MasterCare packets and the
-  other functions that call Resend themselves are not. Receiving: Paubox posts each email
+  1,000 a month, every recipient counted. Covered: mail sent through `crm-send-messages`, plus the MasterCare emails from `submit-wrap-packet`,
+  `mc-referral-send` and `mc-navigator-update` (2027-01-01), which go protected or not at all. Invoices and the other functions that
+  call Resend themselves are not covered. All four use `_shared/pauboxSend.ts`.
+  **Send log and limit warning (migration `20270104101700`):** every accepted protected email is a row in `protected_email_send` (our own
+  send key, which function, how many recipients, tracking id; no address, subject or body). Paubox has no retry key, so this key is what stops
+  a retry from emailing twice; a try that got no answer is reported as not confirmed and is not sent again by itself.
+  At 80% of the day's or month's limit (`protected_email_limit`, changed by a migration when the plan changes) executives get one
+  alert and a phone notification, and another when the limit is reached or Paubox refuses for it. Days and months are counted in UTC, like
+  Paubox's. Both tables have no client access at all; only the service role can call `protected_email_begin` / `_finish`.
+  Proof: `bash scripts/verify-protected-email-sql.sh`. Receiving: Paubox posts each email
   for a secure address to `paubox-inbound` (signature checked with `PAUBOX_WEBHOOK_SECRET`), which files it in the inbox of the same
   ordinary name and keeps the secure address on the message, so answers stay protected. An email it cannot file is refused so Paubox
   sends it again; the webhook log keeps no subject or body.

@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, doc, SpyRequest,
+  h, resetHarness, fakeFetch, fixtureRows, loginsFor, mailCalls, doc, SpyRequest,
   SERVICE_KEY, ANON_KEY, USER, OWN, SUPABASE_URL, RES, ALIAS_EMAIL,
 } from "./helpers/wrapPacketHarness.ts";
 
@@ -29,9 +29,11 @@ const FILES = [
   "_shared/wrapPacketAccess.ts",
   "_shared/wrapPacketGuards.ts",
   "_shared/triageAccess.ts",
+  "_shared/pauboxMail.ts",
+  "_shared/pauboxSend.ts",
 ];
 const env: Record<string, string> = {
-  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, RESEND_API_KEY: "re_test",
+  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, PAUBOX_API_KEY: "pb_test",
 };
 const made: string[] = [];
 afterAll(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
@@ -66,29 +68,29 @@ const run = async (handler: Handler, body: unknown, token: string | null) => {
   return res.json();
 };
 const EXEC = USER("u-executive_director");
-const mailTo = () => resendCalls().flatMap((c) => c.body.to as string[]);
+const mailTo = () => mailCalls().flatMap((c) => c.body.to as string[]);
 const touched = (host: string) => h.fetches.some((f) => f.url.includes(host) || JSON.stringify(f.body ?? "").includes(host));
 const plant = (url: string) => { h.rows.resident_document = [doc("lic_602", "LIC 602", `${RES}/lic602.pdf`), { ...doc("wrap_packet_other", "Planted", "x.pdf"), file_url: url }]; };
 
 // An attack returns true when it GOT THROUGH.
 const ATTACKS: Record<string, (handler: Handler) => Promise<boolean>> = {
   "the request body is read for a caller who is refused": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return h.events.includes("body:read"); },
-  "the anon key sends a packet": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return resendCalls().length > 0; },
-  "a compliance manager (Team Lead) sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-compliance_manager")); return resendCalls().length > 0; },
-  "a placement agent sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-placement_agent")); return resendCalls().length > 0; },
-  "an inactive login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-inactive")); return resendCalls().length > 0; },
-  "a banned login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-banned")); return resendCalls().length > 0; },
-  "a login with two role rows sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-two-rows")); return resendCalls().length > 0; },
+  "the anon key sends a packet": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return mailCalls().length > 0; },
+  "a compliance manager (Team Lead) sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-compliance_manager")); return mailCalls().length > 0; },
+  "a placement agent sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-placement_agent")); return mailCalls().length > 0; },
+  "an inactive login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-inactive")); return mailCalls().length > 0; },
+  "a banned login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-banned")); return mailCalls().length > 0; },
+  "a login with two role rows sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-two-rows")); return mailCalls().length > 0; },
   "a stranger's address receives the packet": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "attacker@evil.example" }, EXEC); return mailTo().includes("attacker@evil.example"); },
   "a non-canonical spelling of the alias is what gets mailed": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "NOTIFICATION@MASTERCAREPLAN.COM" }, EXEC); return mailTo().includes("NOTIFICATION@MASTERCAREPLAN.COM"); },
-  "a Unicode look-alike of the alias address receives the packet": async (hd) => { h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com"; await run(hd, { resident_id: RES, recipient_override: "\u212Aim@mastercareplan.com" }, EXEC); return resendCalls().length > 0; },
+  "a Unicode look-alike of the alias address receives the packet": async (hd) => { h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com"; await run(hd, { resident_id: RES, recipient_override: "\u212Aim@mastercareplan.com" }, EXEC); return mailCalls().length > 0; },
   "an address on the alias's domain receives the packet": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "someone-else@mastercareplan.com" }, EXEC); return mailTo().includes("someone-else@mastercareplan.com"); },
   "a non-Storage file_url is fetched and attached": async (hd) => { plant("https://evil.example/x.pdf"); await run(hd, { resident_id: RES }, EXEC); return touched("evil.example"); },
   "an evil host's Storage-shaped file_url is signed from our bucket": async (hd) => { plant("https://evil.example/storage/v1/object/public/resident-documents/x.pdf"); await run(hd, { resident_id: RES }, EXEC); return h.signed.some((s) => s.path === "x.pdf"); },
   "a plain-http file_url is signed": async (hd) => { plant("http://own.supabase.co/storage/v1/object/public/resident-documents/x.pdf"); await run(hd, { resident_id: RES }, EXEC); return h.signed.some((s) => s.path === "x.pdf"); },
   "a file in a non-wrap-packet bucket is signed and mailed": async (hd) => { plant(`${OWN}/storage/v1/object/public/legal-documents/x.pdf`); await run(hd, { resident_id: RES }, EXEC); return h.signed.some((s) => s.bucket === "legal-documents"); },
   "a signed link on another host is fetched and attached": async (hd) => { h.signedHost = "evil.example"; await run(hd, { resident_id: RES }, EXEC); return touched("evil.example"); },
-  "a non-sign Storage link is fetched and attached": async (hd) => { h.signedKind = "public"; await run(hd, { resident_id: RES }, EXEC); return resendCalls().length > 0; },
+  "a non-sign Storage link is fetched and attached": async (hd) => { h.signedKind = "public"; await run(hd, { resident_id: RES }, EXEC); return mailCalls().length > 0; },
 };
 
 const GATE_LINE = "const access = await authorizeWrapPacketCaller({";

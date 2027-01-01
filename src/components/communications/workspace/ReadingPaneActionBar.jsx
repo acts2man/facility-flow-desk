@@ -51,7 +51,7 @@ export default function ReadingPaneActionBar({
       <button
         type="button"
         onClick={onToggleContactPanel}
-        title={contactPanelOpen ? "Hide contact panel" : "Show contact panel"}
+        title={contactPanelOpen ? "Close the details panel on the right side" : "Open the details panel on the right side"}
         aria-pressed={contactPanelOpen}
         className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold cursor-pointer
           transition-colors duration-150 motion-reduce:transition-none hover:bg-muted/60
@@ -60,7 +60,7 @@ export default function ReadingPaneActionBar({
         {contactPanelOpen
           ? <PanelRightClose className="w-3.5 h-3.5" />
           : <PanelRight className="w-3.5 h-3.5" />}
-        {contactPanelOpen ? "Hide details" : "Details"}
+        {contactPanelOpen ? "Hide right panel" : "Show right panel"}
       </button>
       )}
     </div>
