@@ -4,6 +4,7 @@ import autoTable from "jspdf-autotable";
 import { format } from "date-fns";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { exportCSV } from "@/lib/reportExporters";
+import { pniRowRecipientStatus } from "@/lib/pniRecipient";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PNI Outstanding — grouping + export model.
@@ -29,7 +30,16 @@ export function cleanFacilityName(name) {
   return String(name || "").replace(/^#\d+\s*/, "").trim() || "Unknown Home";
 }
 
-const hasEmail = (r) => !!String(r?.recipient_email || "").trim();
+// recipient_email is the PRIVATE-PAY billing profile email (public.pni_recipient_email);
+// no profile, no email, or text that is not an address all count as no email.
+const hasEmail = (r) => pniRowRecipientStatus(r).state === "ok";
+const emailCell = (r, none) => {
+  const s = pniRowRecipientStatus(r);
+  if (s.state === "ok") return s.email;
+  if (s.state === "invalid") return `${s.email} (not an email)`;
+  if (s.state === "no_profile") return "(no billing profile)";
+  return none;
+};
 
 /**
  * Group PNI rows LLC -> Home -> Resident, preserving incoming order within each
@@ -128,7 +138,7 @@ function detailRows(model) {
           r.last_statement_date ? safeFormat(r.last_statement_date) : "",
           r.last_statement_status || "",
           r.open_statement_count ?? "",
-          String(r.recipient_email || "").trim() || "(none)",
+          emailCell(r, "(none)"),
           r.needs_statement ? "Yes" : "No",
         ]);
       }
@@ -182,7 +192,7 @@ export function exportPniXLSX(model) {
           r.last_statement_date ? safeFormat(r.last_statement_date) : "",
           r.last_statement_status || "",
           r.open_statement_count ?? "",
-          String(r.recipient_email || "").trim() || "(none)",
+          emailCell(r, "(none)"),
           r.needs_statement ? "Yes" : "No",
         ]);
       }
@@ -271,7 +281,7 @@ export function exportPniPDF(model) {
         r.last_txn_date ? safeFormat(r.last_txn_date) : "—",
         r.last_statement_date ? safeFormat(r.last_statement_date) : "—",
         r.last_statement_status || "—",
-        String(r.recipient_email || "").trim() || "No email",
+        emailCell(r, "No email"),
       ]);
       const subtotalIdx = body.length;
       body.push([
