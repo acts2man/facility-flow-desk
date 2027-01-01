@@ -91,6 +91,23 @@ export function chooseProvider(secret: string | undefined | null): "pandadoc" | 
   return String(secret ?? "").trim().toLowerCase() === "signwell" ? "signwell" : "pandadoc";
 }
 
+/** Until SIGNWELL_BAA_SIGNED is "on", SignWell may only handle records whose last name is this made-up marker. */
+export const SIGNWELL_TEST_LAST_NAME = "signwelltest";
+
+export function baaSigned(secret: string | undefined | null): boolean {
+  return String(secret ?? "").trim().toLowerCase() === "on";
+}
+
+/**
+ * The provider for ONE record. SignWell only when the setting asks for it AND (the agreement is signed OR the record is the
+ * made-up test record). Anything else goes to PandaDoc, so a real resident never reaches SignWell early.
+ */
+export function providerForOwner(setting: string | undefined | null, baa: string | undefined | null, lastName: string | undefined | null): "pandadoc" | "signwell" {
+  const test = String(lastName ?? "").trim().toLowerCase() === SIGNWELL_TEST_LAST_NAME;
+  if (test) return "signwell";
+  return chooseProvider(setting) === "signwell" && baaSigned(baa) ? "signwell" : "pandadoc";
+}
+
 /** Real documents go out only when SIGNWELL_LIVE is "on"; otherwise every send is a free test document. */
 export function isLive(secret: string | undefined | null): boolean {
   return String(secret ?? "").trim().toLowerCase() === "on";
