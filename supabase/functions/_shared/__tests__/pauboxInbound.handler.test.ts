@@ -132,6 +132,12 @@ describe("paubox-inbound", () => {
     expect(s.rows.communication_attachment.map((r: any) => r.download_status)).toEqual(["downloaded", "failed"]);
   });
 
+  it("accepts the name Paubox's dashboard uses, and never answers OK to an email it cannot read", async () => {
+    expect((await post({ ...event(), event_name: "email.received" })).status).toBe(200);
+    expect(messages()).toHaveLength(1);
+    expect((await post({ id: "q", event_name: "email.received", payload: {} })).status).toBe(422);
+  });
+
   it("other events are ignored", async () => {
     expect(await (await post({ id: "z", event_name: "api_mail_log_delivered" })).json()).toMatchObject({ ignored: true });
   });

@@ -3,6 +3,10 @@ import { timingSafeEqualBytes } from "./resendWebhook.ts";
 import { bareAddress, SECURE_DOMAIN } from "./pauboxMail.ts";
 
 export const PAUBOX_INBOUND_EVENT = "email.inbound.received";
+// Paubox's documentation calls the event "email.inbound.received"; its dashboard lists it as "email.received".
+// Both are accepted: an event refused by name would be an email silently lost.
+export const isInboundEvent = (event: any): boolean =>
+  [event?.event_name, event?.payload?.event].some((n) => n === PAUBOX_INBOUND_EVENT || n === "email.received");
 export const PAUBOX_TOLERANCE_SECONDS = 5 * 60;
 /** One file above this is not copied into the CRM; the message says so. */
 export const MAX_INBOUND_FILE_BYTES = 25 * 1024 * 1024;
