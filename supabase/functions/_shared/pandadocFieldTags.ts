@@ -21,7 +21,9 @@ export const PANDADOC_ROLE: Record<SignerRole, string> = {
 export type Assigned = Partial<Record<SignerRole, boolean>>;
 export type TagReport = { role: SignerRole; kind: "signature" | "date" | "initials" }[];
 
-const tag = (kind: string, role: SignerRole) => `{${kind}:${PANDADOC_ROLE[role]}___}`;
+/** How one spot is written into the Word file: (kind, role) -> tag text. PandaDoc by default; SignWell in signwellSend.ts. */
+export type TagFormat = (kind: "signature" | "date" | "initials", role: SignerRole) => string;
+export const pandadocFormat: TagFormat = (kind, role) => `{${kind}:${PANDADOC_ROLE[role]}___}`;
 
 /** Put `t` where the paragraph has a blank line (first run of 3+ underscores at or after `from`), else after the text. */
 function placeTag(paraXml: string, t: string, from = 0): string | null {
@@ -54,7 +56,7 @@ function inFirstTextPara(cellXml: string, t: string): { xml: string; ok: boolean
   return { xml, ok: done };
 }
 
-export function addSigningTags(xml: string, assigned: Assigned): { xml: string; tags: TagReport } {
+export function addSigningTags(xml: string, assigned: Assigned, tag: TagFormat = pandadocFormat): { xml: string; tags: TagReport } {
   const tags: TagReport = [];
   const has = (r: SignerRole) => !!assigned[r];
 
