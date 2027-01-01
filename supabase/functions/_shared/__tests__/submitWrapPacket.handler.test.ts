@@ -9,8 +9,8 @@
 //   2. WHO GETS IN - each of the six allowed roles (and a platform admin with no role row), and that the caller checks all
 //      happen before the service-role client exists.
 //   3. LEGITIMATE CALLERS SEE NO CHANGE - the same fixture run through live v77 (helpers/submitWrapPacketLiveV77.ts,
-//      byte-for-byte the deployed source) and through the new handler gives the same response, the same Resend request
-//      (from, to, bcc, reply_to, subject, text, attachments), the same signing and size-check calls and the same resident
+//      byte-for-byte the deployed source) and through the new handler gives the same response, the same email sent
+//      through Paubox instead of Resend (asProtected() below lists the only differences), the same signing and size-check calls and the same resident
 //      stamp - including the encoded-path documents and the "too large to attach" links mode.
 //   4. RECIPIENT LIMITS - an override is honoured only when it exactly equals the alias address or the caller's own login
 //      email; every other address (a stranger, a domain look-alike, a list, a display-name form) is refused before
@@ -18,14 +18,14 @@
 //   5. URL LIMITS - a document whose file_url is on another host, another project, a non-Storage URL, plain http, or in
 //      another bucket is refused before anything is signed, fetched or attached.
 //
-// NOT proven here: real Auth behaviour (getUser is a stand-in), real Storage, real Resend, or the deployed bundle.
+// NOT proven here: real Auth behaviour (getUser is a stand-in), real Storage, real Paubox, or the deployed bundle.
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, headCalls, doc, SpyRequest,
+  h, resetHarness, fakeFetch, fixtureRows, loginsFor, mailCalls, resendCalls, headCalls, doc, SpyRequest,
   SERVICE_KEY, ANON_KEY, USER, OWN, SUPABASE_URL, RES, ALIAS_EMAIL, ALLOWED_ROLES, REFUSED_ROLES,
 } from "./helpers/wrapPacketHarness.ts";
 import { NOT_ALLOWED_BODY } from "../wrapPacketAccess.ts";
@@ -36,7 +36,7 @@ type Handler = (req: Request) => Promise<Response>;
 let live: Handler;
 let handler: Handler;
 const env: Record<string, string> = {
-  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, RESEND_API_KEY: "re_test",
+  SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SUPABASE_ANON_KEY: ANON_KEY, RESEND_API_KEY: "re_test", PAUBOX_API_KEY: "pb_test",
 };
 
 beforeAll(async () => {
@@ -112,7 +112,7 @@ describe("submit-wrap-packet: who is refused", () => {
         expect(res.status).toBe(200);
         expect(json).toEqual(NOT_ALLOWED_BODY);
         nothingHappened();
-        expect(resendCalls()).toEqual([]);
+        expect(mailCalls()).toEqual([]);
       }
     });
   }
@@ -137,7 +137,7 @@ describe("submit-wrap-packet: who gets in", () => {
       const { res, json } = await call(handler, { resident_id: RES }, USER(`u-${r}`));
       expect(res.status).toBe(200);
       expect(json).toEqual({ success: true, attachments_count: 6, delivery_mode: "attached", sent_to: ALIAS_EMAIL });
-      expect(resendCalls()).toHaveLength(1);
+      expect(mailCalls()).toHaveLength(1);
     });
   }
   it("a platform admin with no role row sends the packet (they are app_manager, as the app treats them)", async () => {
@@ -165,9 +165,18 @@ describe("submit-wrap-packet: who gets in", () => {
 const normalizeTimestamps = (v: unknown) =>
   JSON.parse(JSON.stringify(v).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, "<ts>"));
 
+// What v77's Resend email becomes now that the packet only goes out protected: the billing addresses are the protected
+// ones (sender, answers, copy, and the line in the text), and the file itself travels instead of a link to fetch it from.
+const SECURE_BILLING = "billing@secure.sacseniorcarecrm.com";
+const asProtected = (b: any) => ({
+  from: b.from.replace(/<[^>]*>/, `<${SECURE_BILLING}>`), to: b.to, cc: b.cc, bcc: [SECURE_BILLING], reply_to: SECURE_BILLING,
+  subject: b.subject, text: b.text.replace(/(communications for this resident to: ).*/, `$1${SECURE_BILLING}`),
+  attachments: b.attachments?.length ? b.attachments.map((a: any) => ({ filename: a.filename })) : undefined,
+});
+
 // Everything a recipient / an operator / MasterCare could observe from one call.
 const observe = () => ({
-  resend: resendCalls().map((c) => c.body),
+  mail: [...resendCalls().map((c) => asProtected(c.body)), ...mailCalls().map((c) => c.body)],
   heads: headCalls().map((c) => c.url),
   signed: h.signed.map((s) => `${s.bucket}/${s.path}`),
   // the resident stamp and the alert, compared in full except for the wall-clock timestamps (two runs never share a
@@ -215,7 +224,6 @@ describe("submit-wrap-packet: a legitimate caller sees exactly what live v77 pro
       ["no documents", () => { h.rows.resident_document = []; }, { resident_id: RES }],
       ["unknown resident", () => {}, { resident_id: "nope" }],
       ["no resident_id", () => {}, {}],
-      ["Resend rejects", () => { h.resendStatus = 422; }, { resident_id: RES }],
       ["an object that cannot be signed", () => { h.missingObjects.add(`resident-documents/${RES}/lic602.pdf`); }, { resident_id: RES }],
     ];
     for (const [, setup, body] of cases) {
@@ -225,6 +233,35 @@ describe("submit-wrap-packet: a legitimate caller sees exactly what live v77 pro
       const after = await call(handler, body, EXEC);
       expect(after.json).toEqual(before.json);
       expect(observe()).toEqual(beforeObs);
+    }
+  });
+});
+
+describe("submit-wrap-packet: protected or not at all", () => {
+  const nothing = () => { expect(h.fetches.filter((f) => f.method === "POST")).toEqual([]); expect(h.writes).toEqual([]); expect(h.signed).toEqual([]); };
+  it("never talks to Resend, and refuses a mailbox that cannot take encrypted mail a plain copy", async () => {
+    await call(handler, { resident_id: RES }, EXEC);
+    expect(resendCalls()).toEqual([]);
+    expect(mailCalls()).toHaveLength(1);
+    expect(mailCalls()[0].raw.allowNonTLS).toBe(false);
+    expect(mailCalls()[0].raw.attachments[0].content).toBe(btoa("%PDF"));
+  });
+  it("with no Paubox key, or protected sending off or unreadable, nothing is signed, sent or stamped", async () => {
+    delete env.PAUBOX_API_KEY;
+    try { expect((await call(handler, { resident_id: RES }, EXEC)).json).toEqual({ success: false, error: expect.stringMatching(/not connected yet\. Nothing was sent/) }); nothing(); }
+    finally { env.PAUBOX_API_KEY = "pb_test"; }
+    for (const rows of [[{ key: "secure_email_mode", value: "off" }], []]) {
+      resetHarness(); h.rows = fixtureRows(); h.rows.app_config = rows;
+      expect((await call(handler, { resident_id: RES }, EXEC)).json.success).toBe(false);
+      nothing();
+    }
+  });
+  it("a refusal says why and stamps nothing; an unclear answer says to check first", async () => {
+    for (const [status, text] of [[422, /refused this email \(422\)/], [429, /Today's protected email limit/], [402, /This month's protected email limit/], [500, /did not confirm this email/]] as const) {
+      resetHarness(); h.rows = fixtureRows(); h.mailStatus = status;
+      const { json } = await call(handler, { resident_id: RES }, EXEC);
+      expect(json).toEqual({ success: false, error: expect.stringMatching(text) });
+      expect(h.writes).toEqual([]);
     }
   });
 });
@@ -244,7 +281,7 @@ describe("submit-wrap-packet: the changes already on main that live v77 never re
     h.rows.care_home = [];
     h.rows.facility = [{ id: "fac-1", name: "Oak House (facility row)", address: "9 Elm St", facility_phone: "916-555-0100" }];
     await call(handler, { resident_id: RES }, EXEC);
-    const text: string = resendCalls()[0].body.text;
+    const text: string = mailCalls()[0].body.text;
     expect(text).toContain("- Facility: Oak House (facility row)");
     expect(text).toContain("- Address: 9 Elm St");
   });
@@ -262,7 +299,7 @@ describe("submit-wrap-packet: recipient limits", () => {
       resetHarness(); h.rows = fixtureRows();
       const json = await sent(typed);
       expect(json.success).toBe(true);
-      expect(resendCalls()[0].body.to).toEqual([ALIAS_EMAIL]);        // not the typed spelling
+      expect(mailCalls()[0].body.to).toEqual([ALIAS_EMAIL]);        // not the typed spelling
       expect(json.sent_to).toBe(ALIAS_EMAIL);
       expect(h.writes.find((w) => w.table === "system_alert")!.payload.description).toContain(`emailed to ${ALIAS_EMAIL} with`);
     }
@@ -271,13 +308,13 @@ describe("submit-wrap-packet: recipient limits", () => {
     for (const typed of ["executive_director@example.com", "Executive_Director@EXAMPLE.com"]) {
       resetHarness(); h.rows = fixtureRows();
       expect((await sent(typed)).success).toBe(true);
-      expect(resendCalls()[0].body.to).toEqual(["executive_director@example.com"]);
+      expect(mailCalls()[0].body.to).toEqual(["executive_director@example.com"]);
     }
   });
   it("the alias is mailed exactly as stored (trimmed), whatever case the typed override used", async () => {
     h.rows.payer_alias[1].wrap_packet_submission_email = "  Notification@MasterCarePlan.com ";
     expect((await sent("notification@mastercareplan.com")).success).toBe(true);
-    expect(resendCalls()[0].body.to).toEqual(["Notification@MasterCarePlan.com"]);
+    expect(mailCalls()[0].body.to).toEqual(["Notification@MasterCarePlan.com"]);
   });
   it("a look-alike that only matches after Unicode case-folding is refused (the Kelvin sign U+212A lower-cases to k)", async () => {
     h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
@@ -285,11 +322,11 @@ describe("submit-wrap-packet: recipient limits", () => {
       resetHarness(); h.rows = fixtureRows(); h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
       const json = await sent(typed);
       expect([typed, json.success]).toEqual([typed, false]);
-      expect(resendCalls()).toEqual([]);
+      expect(mailCalls()).toEqual([]);
     }
     resetHarness(); h.rows = fixtureRows(); h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
     expect((await sent("KIM@MasterCarePlan.com")).success).toBe(true);   // plain ASCII case still folds
-    expect(resendCalls()[0].body.to).toEqual(["kim@mastercareplan.com"]);
+    expect(mailCalls()[0].body.to).toEqual(["kim@mastercareplan.com"]);
   });
   const REFUSED = [
     "attacker@evil.example",
@@ -328,11 +365,11 @@ describe("submit-wrap-packet: recipient limits", () => {
     const { json } = await call(handler, { resident_id: RES }, EXEC);
     expect(json.sent_to).toBe(ALIAS_EMAIL);
   });
-  it("the BCC and Reply-To are still the fixed billing addresses, whoever the recipient is", async () => {
+  it("the BCC and Reply-To are the protected billing address, whoever the recipient is", async () => {
     await sent("executive_director@example.com");
-    const body = resendCalls()[0].body;
-    expect(body.bcc).toEqual(["Billing@sacseniorcarecrm.com"]);
-    expect(body.reply_to).toBe("billing@inbox.sacseniorcarecrm.com");
+    const body = mailCalls()[0].body;
+    expect(body.bcc).toEqual([SECURE_BILLING]);
+    expect(body.reply_to).toBe(SECURE_BILLING);
   });
 });
 
@@ -362,7 +399,7 @@ describe("submit-wrap-packet: it only signs, fetches and attaches this project's
       const { json } = await call(handler, { resident_id: RES }, EXEC);
       expect(json).toEqual({ success: false, error: CANT_PREPARE });
       expect(h.fetches).toEqual([]);
-      expect(resendCalls()).toEqual([]);
+      expect(mailCalls()).toEqual([]);
       expect(h.writes).toEqual([]);
       expect(h.signed.filter((s) => s.path.includes("x.pdf"))).toEqual([]);
     });
@@ -390,9 +427,9 @@ describe("submit-wrap-packet: it only signs, fetches and attaches this project's
     expect(json.success).toBe(false);
     expect(headCalls()).toEqual([]);
   });
-  it("every URL the function HEADs or hands to Resend is a sign/ link on our own host", async () => {
+  it("every URL the function checks or downloads is a sign/ link on our own host", async () => {
     await call(handler, { resident_id: RES }, EXEC);
-    const urls = [...headCalls().map((c) => c.url), ...resendCalls().flatMap((c) => c.body.attachments.map((a: any) => a.path))];
+    const urls = h.fetches.filter((f) => f.method !== "POST").map((f) => f.url);
     expect(urls.length).toBeGreaterThan(0);
     for (const u of urls) {
       const p = new URL(u);
@@ -403,7 +440,7 @@ describe("submit-wrap-packet: it only signs, fetches and attaches this project's
   it("the links-in-the-body fallback only ever lists our own sign/ links", async () => {
     h.contentLength = 60 * 1024 * 1024;
     await call(handler, { resident_id: RES }, EXEC);
-    const text: string = resendCalls()[0].body.text;
+    const text: string = mailCalls()[0].body.text;
     const links = text.match(/https?:\/\/\S+/g) || [];
     expect(links.length).toBe(6);
     for (const l of links) expect(new URL(l).host).toBe(new URL(OWN).host);

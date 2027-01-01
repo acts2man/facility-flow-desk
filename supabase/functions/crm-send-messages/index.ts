@@ -13,10 +13,8 @@ import {
   parseStorageUrl,
   type StoredObjectInfo,
 } from "../_shared/outboundAttachments.ts";
-import {
-  buildPauboxMessage, decideProtection, MAX_PROTECTED_ATTACHMENT_BYTES, parseSecureMode, PAUBOX_SEND_URL,
-  pauboxErrorDetail, SECURE_DOMAIN, SECURE_EMAIL_MODE_KEY, toBase64, type PauboxFile,
-} from "../_shared/pauboxMail.ts";
+import { decideProtection, SECURE_DOMAIN } from "../_shared/pauboxMail.ts";
+import { fetchPauboxFiles, NOT_CONNECTED, readSecureMode, sendProtected } from "../_shared/pauboxSend.ts";
 
 // Source of record for the live edge function `crm-send-messages`.
 // Declared in supabase/config.toml (verify_jwt = false) since 2026-12-15, so a merge to main DEPLOYS this file.
@@ -272,9 +270,7 @@ Deno.serve(async (req) => {
     // and cannot be is refused here; it never goes on to Resend below. Task mail carries no details (rebuilt above), so its
     // conversation is not looked up.
     const sendThreadId = p.thread_id ?? p.conversation_id ?? null;
-    const { data: modeRow, error: modeErr } = await supabase
-      .from("app_config").select("value").eq("key", SECURE_EMAIL_MODE_KEY).maybeSingle();
-    const secureMode = modeErr ? null : parseSecureMode(modeRow?.value);
+    const secureMode = await readSecureMode(supabase);
     let threadProtected: boolean | null = false;
     if (sendThreadId && !isTaskMail && secureMode !== "off") {
       const { data: sec, error: secErr } = await supabase.from("communication_message").select("id")
@@ -297,51 +293,34 @@ Deno.serve(async (req) => {
     if (protection.send === "protected") {
       const PAUBOX_KEY = (Deno.env.get("PAUBOX_API_KEY") ?? "").trim();
       const refuse = (detail: string) => json({ error: "protected_email_not_sent", detail });
-      if (!PAUBOX_KEY) return refuse("The protected email service is not connected yet. Nothing was sent.");
+      if (!PAUBOX_KEY) return refuse(NOT_CONNECTED);
 
-      // Paubox takes the files themselves, not links. Only files in our own storage are fetched.
-      const files: PauboxFile[] = [];
-      let total = 0;
-      for (const u of attachmentUrls as string[]) {
-        const fileName = attachmentFilenameFromUrl(u);
-        if (!String(u).startsWith(`${SB_URL}/storage/v1/object/`) || !parseStorageUrl(u)) {
+      // Only files in our own storage are fetched.
+      const refs = (attachmentUrls as string[]).map((url) => ({ url, fileName: attachmentFilenameFromUrl(url) }));
+      for (const { url, fileName } of refs) {
+        if (!String(url).startsWith(`${SB_URL}/storage/v1/object/`) || !parseStorageUrl(url)) {
           return refuse(`The attachment ${fileName} is not stored in the CRM. Nothing was sent.`);
         }
-        const fr = await fetch(u);
-        if (!fr.ok) { await fr.body?.cancel(); return refuse(`The attachment ${fileName} could not be opened. Nothing was sent.`); }
-        const tooBig = "The attachments are too big for protected email (20 MB in total). Nothing was sent.";
-        if (total + Number(fr.headers.get("content-length") ?? 0) > MAX_PROTECTED_ATTACHMENT_BYTES) { await fr.body?.cancel(); return refuse(tooBig); }
-        const bytes = new Uint8Array(await fr.arrayBuffer());
-        total += bytes.length;
-        if (total > MAX_PROTECTED_ATTACHMENT_BYTES) return refuse(tooBig);
-        files.push({ fileName, contentType: fr.headers.get("content-type") || "application/octet-stream", content: toBase64(bytes) });
       }
-
-      let msg;
-      try {
-        msg = buildPauboxMessage({
+      const got = await fetchPauboxFiles(refs);
+      if (!got.ok) {
+        return refuse(got.tooBig
+          ? "The attachments are too big for protected email (20 MB in total). Nothing was sent."
+          : `The attachment ${got.fileName} could not be opened. Nothing was sent.`);
+      }
+      const out = await sendProtected({
+        db: supabase, apiKey: PAUBOX_KEY, source: "crm-send-messages",
+        message: {
           from: p.from_email, fromName: p.from_display_name, to: to ?? [], cc, bcc, subject,
-          html: body.html as string, text: p.text, files,
-        });
-      } catch (e) { return refuse((e as Error).message); }
-
-      const pr = await fetch(PAUBOX_SEND_URL, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${PAUBOX_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify(msg.body),
+          html: body.html as string, text: p.text, files: got.files,
+        },
       });
-      const answer = await pr.json().catch(() => null);
-      const trackingId = answer?.sourceTrackingId;
-      if (!pr.ok || !trackingId) {
-        // Codes only: Paubox's text can quote an address.
-        console.log("PAUBOX_SEND_FAILED", JSON.stringify({ status: pr.status, codes: (answer?.errors ?? []).map((x: { code?: unknown }) => x?.code ?? null) }));
-        return refuse(pr.ok ? "The protected email service did not confirm this email. Check with the recipient before sending it again." : pauboxErrorDetail(pr.status));
-      }
-      // "paubox:" keeps the id apart from Resend's ids in resend_email_id, which every caller reads as proof of a send.
-      sent = { id: `paubox:${trackingId}` };
-      pauboxFrom = msg.from;
+      if (!out.ok) return refuse(out.error);
+      // Every caller reads the id in resend_email_id as proof of a send.
+      sent = { id: out.id };
+      pauboxFrom = out.from;
       // The saved copy shows the addresses it really used.
-      if (!SANDBOX) { pauboxTo = msg.to.join(", "); p.cc = msg.cc.join(", ") || undefined; p.bcc = msg.bcc.join(", ") || undefined; }
+      if (!SANDBOX) { pauboxTo = out.to.join(", "); p.cc = out.cc.join(", ") || undefined; p.bcc = out.bcc.join(", ") || undefined; }
     } else {
       const r = await fetch("https://api.resend.com/emails", {
         method: "POST",

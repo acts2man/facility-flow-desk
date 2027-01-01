@@ -62,12 +62,12 @@ describe("drift: the same lists on every side", () => {
     );
   });
 
-  it("the CC is exactly the two inbox addresses, Reply-To is the senior advisors inbox", () => {
+  it("the CC is exactly the two protected inbox addresses, Reply-To is the protected senior advisors address", () => {
     expect(arr(shared, /REFERRAL_CC: readonly string\[\] = \[([\s\S]*?)\]/)).toEqual([
-      "senioradvisors@inbox.sacseniorcarecrm.com",
-      "residentservices@inbox.sacseniorcarecrm.com",
+      "senioradvisors@secure.sacseniorcarecrm.com",
+      "residentservices@secure.sacseniorcarecrm.com",
     ]);
-    expect(shared).toContain('REFERRAL_REPLY_TO = "senioradvisors@inbox.sacseniorcarecrm.com"');
+    expect(shared).toContain('REFERRAL_REPLY_TO = "senioradvisors@secure.sacseniorcarecrm.com"');
   });
 });
 
@@ -258,8 +258,8 @@ const part = (n, subject, files) => ({
 });
 const previewOf = (parts, o = {}) => ({
   to: ["notification@mastercareplan.com"],
-  cc: ["senioradvisors@inbox.sacseniorcarecrm.com", "residentservices@inbox.sacseniorcarecrm.com"],
-  reply_to: "senioradvisors@inbox.sacseniorcarecrm.com",
+  cc: ["senioradvisors@secure.sacseniorcarecrm.com", "residentservices@secure.sacseniorcarecrm.com"],
+  reply_to: "senioradvisors@secure.sacseniorcarecrm.com",
   part_count: parts.length, parts, total_bytes: parts.flatMap((p) => p.attachments).reduce((n, a) => n + a.size_bytes, 0),
   limit_bytes: 18 * MB, ...o,
 });
@@ -270,8 +270,8 @@ describe("the preview shows everything before the button works", () => {
       preview: previewOf([part(1, "MC REFERRAL PACKET - FRANKIE KESTREL", [["MC Referral Frankie Kestrel.pdf", 2]])]),
     }));
     for (const s of [
-      "notification@mastercareplan.com", "senioradvisors@inbox.sacseniorcarecrm.com",
-      "residentservices@inbox.sacseniorcarecrm.com", "MC REFERRAL PACKET - FRANKIE KESTREL",
+      "notification@mastercareplan.com", "senioradvisors@secure.sacseniorcarecrm.com",
+      "residentservices@secure.sacseniorcarecrm.com", "MC REFERRAL PACKET - FRANKIE KESTREL",
       "Please find the attached packet for processing.", "MC Referral Frankie Kestrel.pdf", "2.0 MB",
       "2.0 MB of 18.0 MB per email",
     ]) expect(html).toContain(s);
@@ -453,8 +453,10 @@ describe("the function applies the review's fixes in the right order", () => {
     expect(fn2.indexOf("!plan.test_mode && !liveEnabled")).toBeLessThan(fn2.indexOf('"mc_lt_send_lock_acquire"'));
     expect(fn2).toContain('Deno.env.get("MC_REFERRAL_LIVE_SEND") === "on"');
   });
-  it("every email carries an Idempotency-Key, and a retry cannot skip the 'already recorded' check", () => {
-    expect(fn2).toContain('"Idempotency-Key": idempotencyKey');
+  it("every email carries our own send key, goes out protected only, and a retry cannot skip the 'already recorded' check", () => {
+    expect(fn2).toContain("sendKey: key,");
+    expect(fn2).toContain("sendProtected(");
+    expect(fn2).not.toMatch(/api\.resend\.com|RESEND_API_KEY/);
     expect(fn2.indexOf("already_recorded: true")).toBeLessThan(fn2.indexOf("alreadySent && !continuingOwnSend"));
   });
   it("who can call and where it goes did not change", () => {

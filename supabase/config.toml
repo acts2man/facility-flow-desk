@@ -260,3 +260,9 @@ verify_jwt = false
 # _shared/caregiverEmails.ts identical). verify_jwt = false matches live: pg_cron calls it with only a cron_token.
 [functions.send-timesheet-reminders]
 verify_jwt = false
+
+# submit-wrap-packet: emails a resident's Wrap packet to MasterCare as protected
+# email. Called from the browser with the user's session, so JWT verification
+# stays ON. Declared 2026-12-31 so a merge deploys it (it was deployed by hand).
+[functions.submit-wrap-packet]
+verify_jwt = true

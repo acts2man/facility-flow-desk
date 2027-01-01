@@ -97,7 +97,8 @@ export function formatBytes(n: number | null | undefined): string {
 // ones are not attempted. `firstPart` > 1 resumes a run that stopped part-way (the logged emails are not repeated).
 
 export type StepOk<T = unknown> = { ok: true } & T;
-export type StepFail = { ok: false; error: string };
+/** maybeSent: the provider gave no clear answer, so the email may be out and must not be sent again blindly. */
+export type StepFail = { ok: false; error: string; maybeSent?: boolean };
 
 export type RunPartsResult =
   | { ok: true; messageIds: string[]; last: unknown }
@@ -109,6 +110,8 @@ export type RunPartsResult =
       error: string;
       /** The email for failedPart WAS handed to the provider (only a failed record can be true). Must not be repeated. */
       emailed: boolean;
+      /** The send was never confirmed: it may be out. */
+      maybeSent?: boolean;
       /** The failed record was the FINAL email: every email is out, only the log/stamp is missing. */
       allEmailsOut: boolean;
       messageIds: string[];
@@ -130,7 +133,7 @@ export async function runParts(args: {
     const c = await args.check(k);
     if (!c.ok) return fail("check", c.error);
     const s = await args.send(k);
-    if (!s.ok) return fail("send", s.error);
+    if (!s.ok) return s.maybeSent ? { ...fail("send", s.error), maybeSent: true } as RunPartsResult : fail("send", s.error);
     if (s.messageId) messageIds.push(s.messageId);
     const r = await args.record(k, s.messageId);
     if (!r.ok) return fail("record", r.error, true);
@@ -148,11 +151,12 @@ export function partFailureMessage(f: Extract<RunPartsResult, { ok: false }>): s
   const doneBefore = f.failedPart - 1;
   const earlier = doneBefore > 0
     ? ` ${doneBefore} earlier email${doneBefore === 1 ? " was" : "s were"} sent and logged; the referral is NOT marked as sent.` +
-      (f.emailed ? "" : ` Press send again to continue from email ${f.failedPart}.`)
+      (f.emailed || f.maybeSent ? "" : ` Press send again to continue from email ${f.failedPart}.`)
     : "";
   if (f.step === "record") {
     return `${who} WAS sent, but the CRM could not record it (${f.error}). Do not send it again; tell the owner.${earlier}`;
   }
+  if (f.maybeSent) return `${who} was not confirmed. ${f.error}${earlier}`;
   if (f.step === "send") return `${who} was rejected by the email provider: ${f.error}${earlier}`;
   return `${who} was not sent: ${f.error.replace(/\.$/, "")}.${earlier}`;
 }

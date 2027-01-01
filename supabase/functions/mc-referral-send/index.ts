@@ -14,13 +14,13 @@
  *   base44.functions.invoke("mcReferralSend", { action, lead_id, document_id?, note?, test_mode?, resend? })
  *     -> FUNCTION_ROUTES.mcReferralSend = { edge: "mc-referral-send" }
  *
- * DEPLOYED ON MERGE (declared in supabase/config.toml since 2026-12-15, verify_jwt = true). It needs the secrets RESEND_API_KEY (the same key submit-wrap-packet uses) and, to allow REAL sends,
+ * DEPLOYED ON MERGE (declared in supabase/config.toml since 2026-12-15, verify_jwt = true). It needs the secrets PAUBOX_API_KEY and, to allow REAL sends,
  * MC_REFERRAL_LIVE_SEND=on. Without that secret every real send is refused and only the owner's test send works.
  *
  * TWO ACTIONS, same checks, same server-side resolution:
  *   preview  - returns exactly what a send would send: To, CC, Reply-To, From, subject, body, attachment name and size,
  *              whether a real send was already made, whether live sending is switched on. Sends and writes nothing.
- *   send     - sends it through Resend, then records it (mc_lt_send_log + referral_sent_at/by + one track event).
+ *   send     - sends it as protected email, then records it (mc_lt_send_log + referral_sent_at/by + one track event).
  *
  * NOTHING ABOUT THE RECIPIENT COMES FROM THE REQUEST. To = payer_alias.wrap_packet_submission_email of the lead's
  * MasterCare Long-Term payer alias; CC = the two constants in _shared/mcReferralSend.ts; the attachment is the lead's
@@ -43,12 +43,12 @@
  * no fallback to download links.
  *
  * ORDER, per email, so a refusal never follows a send: dry run of mc_lt_record_referral_send (every database rule,
- * nothing written) -> Resend -> the real record. referral_sent_at/by is stamped by the record of the LAST email only:
+ * nothing written) -> protected send -> the real record. referral_sent_at/by is stamped by the record of the LAST email only:
  * if email k of N fails, emails 1..k-1 stay logged, the track is NOT stamped, and the answer names the failed email.
  * Pressing send again continues from the failed email in the SAME send (same group), never repeating a logged one.
- * If Resend accepts the FINAL email and the record then fails, the answer is success:true with record_error (every email
+ * If the FINAL email goes out and the record then fails, the answer is success:true with record_error (every email
  * is out; reporting failure would invite a duplicate) and the track is left unstamped; for an earlier email it is a
- * failure that says the email WAS sent and must not be repeated. The Resend message id goes to the function log.
+ * failure that says the email WAS sent and must not be repeated. The message id goes to the function log.
  *
  * THE ATTACHMENT MUST BE THIS LEAD'S OWN FILE (review of #1285). lead_document.file_url is client-written, so before
  * anything is signed the object must be exactly resident-documents/<this lead's id>/<file> (isOwnLeadObject); anything
@@ -58,14 +58,15 @@
  * send log, and releases it in `finally` on every path, so two requests cannot both pass the dry run. A lock a crashed
  * run left behind expires after 10 minutes. If the lock cannot be taken or checked, nothing is sent.
  *
+ * PROTECTED EMAIL (2026-12-31). These packets are health information: they only go out through the protected service
+ * (_shared/pauboxSend.ts), from, back to and copied to @secure addresses. Off, not connected or refused = nothing is sent.
+ *
  * ONE SEND, ONE KEY. The dialog sends a stable `send_id` (new each time the dialog opens, and again whenever the owner's
- * test checkbox changes). It becomes the send group, and each email goes to Resend with Idempotency-Key = hash(lead,
- * document(s), send id, email number, test mode, To, CC) - a test email and a live email never share a key. A retry of the same
- * send therefore cannot email twice: if the log already holds that send complete the answer is "already recorded" and
- * nothing is sent; if Resend already accepted that key (409 invalid_idempotent_request - our re-signed attachment link
- * differs on every attempt, and Resend does not store failed requests) the email is NOT sent again and the handler goes on
- * to record it like any other send, with no message id (a plain success - NOT the `already_recorded` answer, which is
- * only given when the send log already holds that send complete); 409 concurrent_idempotent_requests means the first is still running, so we stop.
+ * test checkbox changes). It becomes the send group, and each email gets a key = hash(lead, document(s), send id, email
+ * number, test mode, To, CC) - a test email and a live email never share a key. The key is written to
+ * protected_email_send before the email goes out, so a retry cannot email twice: if the log already holds that send
+ * complete the answer is "already recorded"; if the email went out but was not recorded, the retry records it without
+ * sending; if the service never gave a clear answer, the retry is refused with "check with the recipient first".
  *
  * WARNING, NOT A BLOCK: when the track already says "referral sent" but the send log has no real send (an older manual
  * advance), the preview says so (referral_marked_sent). A stamp made only by an owner TEST send does not warn.
@@ -88,12 +89,14 @@ import {
   NOT_OWN_DOCUMENT_MESSAGE,
   partEmail,
   pickCurrentDoc,
+  REFERRAL_FROM_NAME,
   SEND_ID_MISSING_MESSAGE,
   SEND_IN_PROGRESS_MESSAGE,
   SEND_LOCK_UNAVAILABLE_MESSAGE,
   sendIdempotencyKey,
   stageAllowsSend,
 } from "../_shared/mcReferralSend.ts";
+import { fetchPauboxFiles, protectedBlocker, sendProtected } from "../_shared/pauboxSend.ts";
 import { partFailureMessage, planBatches, runParts, type BatchItem } from "../_shared/emailBatching.ts";
 import {
   missingRequired,
@@ -109,7 +112,7 @@ const CORS = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Resend fetches the attachment right after we hand over the link.
+// The file is fetched right after the link is made.
 const SIGNED_URL_TTL_SECONDS = 60 * 60;
 
 const json = (body: Record<string, unknown>) =>
@@ -178,9 +181,8 @@ Deno.serve(async (req) => {
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const resendKey = Deno.env.get("RESEND_API_KEY");
+    const pauboxKey = (Deno.env.get("PAUBOX_API_KEY") ?? "").trim();
     if (!supabaseUrl || !serviceKey) return json({ success: false, error: "Server misconfigured: missing Supabase service-role env." });
-    if (action === "send" && !resendKey) return json({ success: false, error: "Server misconfigured: missing RESEND_API_KEY." });
     const liveEnabled = Deno.env.get("MC_REFERRAL_LIVE_SEND") === "on";
 
     const supabase = createClient(supabaseUrl, serviceKey);
@@ -285,6 +287,12 @@ Deno.serve(async (req) => {
         success: false,
         error: "Live sending to MasterCare is not switched on yet. The owner approves the first real send; use the test send until then.",
       });
+    }
+
+    // ── These packets only go out protected. If that is not possible, nothing is sent. ───────────────────────────
+    if (action === "send") {
+      const blocked = await protectedBlocker(supabase, pauboxKey, plan.to);
+      if (blocked) return json({ success: false, error: blocked });
     }
 
     // ── ONE SEND AT A TIME: take the lock BEFORE the log is read, so two requests cannot both pass the dry run ──
@@ -403,7 +411,7 @@ Deno.serve(async (req) => {
       return json({ success: false, already_sent: true, error: `The ${word} was already sent. Confirm Resend to send it again.` });
     }
 
-    // The send group IS the stable send id (so the log, the lock and the Resend key all name the same send); an earlier
+    // The send group IS the stable send id (so the log, the lock and the send key all name the same send); an earlier
     // unfinished send of this lead keeps its own group.
     const sendGroup = resume?.send_group ?? sendId;
     const recorder = isWrap ? "mc_lt_record_wrap_send" : "mc_lt_record_referral_send";
@@ -430,44 +438,26 @@ Deno.serve(async (req) => {
       },
       send: async (k) => {
         const m = mails[k - 1];
-        const idempotencyKey = await sendIdempotencyKey({
+        const sendKey = await sendIdempotencyKey({
           leadId, documentIds: m.items.map((it) => it.id), sendGroup, partNo: k,
           testMode: plan.test_mode, to: plan.to, cc: plan.cc, packet,
         });
-        const sendResp = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-          body: JSON.stringify({
-            from: plan.from, to: plan.to, ...(plan.cc.length ? { cc: plan.cc } : {}),
-            reply_to: plan.reply_to, subject: m.subject, text: m.text,
-            attachments: m.items.map((it) => ({ filename: it.name, path: signedById.get(it.id) })),
-          }),
+        const plain = (e: string) => (N > 1 ? e.replace(" Nothing was sent.", "") : e);
+        const got = await fetchPauboxFiles(m.items.map((it) => ({ fileName: it.name, url: signedById.get(it.id) as string })));
+        if (!got.ok) return { ok: false, error: plain(`${got.fileName} could not be ${got.tooBig ? "attached, it is too big" : "opened"}. Nothing was sent.`) };
+        const go = (key: string) => sendProtected({
+          db: supabase, apiKey: pauboxKey, source: "mc-referral-send", sendKey: key,
+          message: { from: plan.from, fromName: REFERRAL_FROM_NAME, to: plan.to, cc: plan.cc, subject: m.subject, text: m.text, files: got.files },
         });
-        if (sendResp.status === 409) {
-          const body409 = await sendResp.json().catch(() => ({} as Record<string, unknown>));
-          const name409 = String((body409 as Record<string, unknown>)?.name ?? "");
-          if (name409 === "invalid_idempotent_request") {
-            // Resend only stores a request it ACCEPTED, and the key is ours alone: this key was already accepted (our
-            // attachment link is re-signed per attempt, so the body differs). The email is out; do NOT send it again.
-            console.warn(`[mc-referral-send] email ${k} of ${N}: Resend already accepted this send's key; not sending again`);
-            return { ok: true, messageId: null };
-          }
-          if (name409 === "concurrent_idempotent_requests") {
-            return { ok: false, error: "the first attempt at this email is still being processed. Wait a minute, then check the Referral sends list before trying again." };
-          }
-        }
-        if (!sendResp.ok) {
-          const detail = await sendResp.text().catch(() => "");
-          console.error(`[mc-referral-send] Resend failed on email ${k} of ${N}: ${sendResp.status}: ${detail}`);
-          return { ok: false, error: `HTTP ${sendResp.status}.${detail ? ` ${detail.slice(0, 300)}` : ""}` };
-        }
-        const sent = await sendResp.json().catch(() => ({}));
-        return { ok: true, messageId: typeof sent?.id === "string" ? sent.id : null };
+        let out = await go(sendKey);
+        // An unfinished send continued from a NEWLY opened dialog, after the person was told to check first: a fresh try.
+        if (!out.ok && out.earlierTry && sendGroup !== sendId) out = await go(`${sendKey}:${sendId}`);
+        return out.ok ? { ok: true, messageId: out.id } : { ok: false, error: plain(out.error), maybeSent: out.maybeSent };
       },
       record: async (k, messageId) => {
         const rec = await supabase.rpc(recorder, { ...argsFor(k), p_resend_message_id: messageId, p_dry_run: false });
         if (rec.error) {
-          console.error(`[mc-referral-send] SENT email ${k} of ${N} (resend id ${messageId}) but the record failed: ${rec.error.message}`);
+          console.error(`[mc-referral-send] SENT email ${k} of ${N} (id ${messageId}) but the record failed: ${rec.error.message}`);
           return { ok: false, error: rec.error.message };
         }
         return { ok: true, data: rec.data };
