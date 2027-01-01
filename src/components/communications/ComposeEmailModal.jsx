@@ -15,6 +15,9 @@ import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
 import SaveAsContactOptions from "./SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import ProtectedEmailToggle from "./ProtectedEmailToggle";
+import { useSecureEmailMode } from "@/hooks/useSecureEmailMode";
+import { protectedState } from "@/lib/secureEmail";
 import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emailRecipients";
 import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 import RichTextToolbar from "./composer/RichTextToolbar";
@@ -56,7 +59,7 @@ export default function ComposeEmailModal({
   // restored drafts already contain it.
   signatureHtml = "",
 }) {
-  const { user, actualUser } = useAuth();
+  const { user, actualUser, functionalRole } = useAuth();
   const isReadOnly = useReadOnlyMode();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -163,6 +166,7 @@ export default function ComposeEmailModal({
   // can pass a contact_name hint to the backend's upsertContactForEmail.
   const [matchedRecipient, setMatchedRecipient] = useState(null);
   const [subject, setSubject] = useState("");
+  const [protectedTicked, setProtectedTicked] = useState(false);
   const [cc, setCc] = useState("");
   const [bcc, setBcc] = useState("");
   const [showCc, setShowCc] = useState(false);
@@ -196,6 +200,7 @@ export default function ComposeEmailModal({
       if (initialDraft) {
         setToEmail(initialDraft.to_email || "");
         setSubject(initialDraft.subject || "");
+        setProtectedTicked(!!initialDraft.is_protected);
         setCc(initialDraft.cc || "");
         setShowCc(!!initialDraft.cc);
         setBcc(initialDraft.bcc || "");
@@ -205,6 +210,7 @@ export default function ComposeEmailModal({
         if (editorRef.current) editorRef.current.innerHTML = html;
       } else {
         setToEmail(""); setSubject(""); setCc(""); setBcc("");
+        setProtectedTicked(false);
         setShowCc(false); setShowBcc(false);
         // Fresh new email: seed with the signature (blank line to type above it).
         // LLC inbox mail signs off as the LLC, not the user (TKT-01051).
@@ -252,6 +258,17 @@ export default function ComposeEmailModal({
     || attachments.length > 0
     || !!initialDraft?.id
   );
+  // Protected email. Undefined while the switch is off, so the draft never names a column that may not exist yet.
+  const secureMode = useSecureEmailMode(open);
+  const protection = protectedState({
+    mode: secureMode,
+    functionalRole,
+    ticked: protectedTicked,
+    recipients: [toEmail, cc, bcc].filter(Boolean).join(","),
+    conversationProtected: false,
+    fromEmail: isLlcInbox ? llcIdentity?.fromEmail : fromEmail,
+  });
+
   const { clearDraft: clearComposeDraft } = useDraftAutoSave({
     enabled: open && !isReadOnly,
     userId: actualUser?.id,
@@ -263,6 +280,7 @@ export default function ComposeEmailModal({
       toEmail, cc, bcc, subject,
       bodyHtml,
       bodyText: "",
+      isProtected: secureMode === "off" ? undefined : protectedTicked,
     },
   });
 
@@ -446,6 +464,7 @@ export default function ComposeEmailModal({
         subject: subject.trim(),
         cc: ccList || undefined,
         bcc: bccList || undefined,
+        protected: protection.on || protectedTicked || undefined,
         attachment_urls: attachmentUrls.length ? await signLinksForServerFetch(attachmentUrls) : undefined,
       });
       assertCrmSendOk(sendResult);
@@ -676,6 +695,8 @@ export default function ComposeEmailModal({
             ticked={saveAsContact.ticked}
             onToggle={saveAsContact.toggle}
           />
+
+          <ProtectedEmailToggle state={protection} onChange={setProtectedTicked} disabled={isReadOnly || sendMutation.isPending} />
 
           <div style={fieldStyle}>
             <span style={labelStyle}>Subject:</span>
