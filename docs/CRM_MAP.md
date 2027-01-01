@@ -1971,6 +1971,13 @@ agreement, CDSS application / submission) as `facility_document` rows with `enti
 restrictive-policy design as Taxes (`can_use_facility_ops_records()` seats only; overseers and other roles see nothing). It is
 per home, so a company with several homes keeps its filings on each home it should appear under.
 
+The **Anthem** tab (`anthem`, `AnthemTab.jsx`, added 2027-01-01, migration `20270104060700`) is a place on the company offices (not care homes) to file
+Anthem contract and compliance papers (business associate agreements, the Anthem contract, correspondence) as `facility_document` rows with
+`entity_type 'anthem'`. Same gate and restrictive-policy design as Company Filings (`can_use_facility_ops_records()` seats only, on the table and on the
+private storage folder `<facility_id>/anthem/`); it shows only on an office and only for those seats. A file kept there is a copy on file, not a record
+that an agreement is signed; it is not linked to the `business_associate_agreement` security table (that would need a UI to create the row and a
+signed-URL field, since `document_url` cannot point into a private bucket). More Anthem work will be added to this tab later.
+
 **Company offices (added 2026-12-22, migration `20261223080900`, `src/lib/officeFacility.js`).** Sacramento Senior Care's main office A "Company Offices" item under Facilities in the sidebar opens `/facilities?tab=offices` (the same page and gate as Care Homes, landing on the Company Offices tab).
 (7000 Franklin Blvd Ste 140, LLC-0013) and Sacramento Senior Placement's office (Ste 145, LLC-0014) are `facility` rows with
 `facility_type 'office'`, so they hold the same Operations records (utilities, insurance, services, maintenance, associations),
