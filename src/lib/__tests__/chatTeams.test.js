@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 const store = vi.hoisted(() => ({ threads: [], created: [] }));
 vi.mock("@/lib/supabaseClient", () => ({ supabase: {} }));
+vi.mock("@/components/communications/ChatUnreadBadge", () => ({ default: () => null }));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: { CommunicationThread: {
   filter: async () => store.threads, create: async (o) => { store.created.push(o); return { id: "new", ...o }; } } } } }));
 import { REACTIONS, activityTitle, avatarColor, dayLabel, filesFrom, initials, linkParts, openDirectChat, personName, phoneZoom, previewLine, seenSummary, shortStamp } from "@/lib/chatTeams";

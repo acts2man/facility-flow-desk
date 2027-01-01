@@ -200,7 +200,7 @@ export default function MobileBottomTabBar() {
                 }`}
               >
                 <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 2} />
-                {tab.key === "chat" && <ChatUnreadBadge className="absolute -top-1 left-1/2 ml-1.5 px-1.5 py-0 text-[10px] bg-red-600 text-white hover:bg-red-600" />}
+                {tab.key === "chat" && <ChatUnreadBadge className="absolute -top-1 left-1/2 ml-0.5 px-1.5 py-0 text-[10px] bg-red-600 text-white hover:bg-red-600" />}
               </span>
               <span className={`${labelSize} leading-none whitespace-nowrap ${active ? "text-primary font-semibold" : "text-muted-foreground"}`}>
                 {tab.label}
