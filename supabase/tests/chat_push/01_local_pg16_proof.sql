@@ -8,8 +8,8 @@ create table task_push_queue(id uuid primary key default gen_random_uuid(), user
   constraint task_push_queue_url_tasks check (url ~ '^/tasks$'));
 create table phones(user_id uuid);
 create function push_devices_of(u uuid) returns jsonb language sql as $$ select case when exists(select 1 from phones where user_id=u) then '[{"id":1}]'::jsonb else '[]'::jsonb end $$;
-\i supabase/migrations/20270104081500_chat_push_queue_url.sql
-\i supabase/migrations/20270104081600_chat_push_on_message.sql
+\i supabase/migrations/20270104090100_chat_push_queue_url.sql
+\i supabase/migrations/20270104090200_chat_push_on_message.sql
 insert into user_profile values ('00000000-0000-0000-0000-00000000000a','a@x.com',true),('00000000-0000-0000-0000-00000000000b','b@x.com',true),
  ('00000000-0000-0000-0000-00000000000c','c@x.com',false),('00000000-0000-0000-0000-00000000000d','d@x.com',true);
 insert into phones values ('00000000-0000-0000-0000-00000000000a'),('00000000-0000-0000-0000-00000000000b'),('00000000-0000-0000-0000-00000000000c');
