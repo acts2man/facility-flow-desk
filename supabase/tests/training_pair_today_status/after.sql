@@ -1,0 +1,18 @@
+select chk('trainer sees the trainee''s finished home as submitted', tod('L',9), '^submitted$');
+select chk('trainee sees the trainer''s finished home as submitted', tod('G',12), '^submitted$');
+select chk('her own finished home still reads submitted', tod('L',12), '^submitted$');
+select chk('a home the partner only started is not shown as done', tod('L',13), '^none$');
+select chk('an empty draft does not hide the partner''s finished one', tod('L',17), '^submitted$');
+select chk('ranking counts the trainee''s finished home', rk('L',9), '^ranked$');
+select chk('ranking carries its issue count', run('L','select e->>''issues'' from jsonb_array_elements((overseer_tuesday_ranking()->''tuesday''->''priority'')||(overseer_tuesday_ranking()->''wednesday'')) e where e->>''home_number''=''9'''), '^1$');
+select chk('ranking still needs the home that is only started', rk('L',13), '^needed$');
+select chk('a covered overseer who does not share is not counted', tod('L',7), '^none$');
+select chk('a stranger sees none of these homes', tod('S',9), '<null>');
+select chk('caregiver refused', run('C','select overseer_today()'), 'ERR 42501');
+select chk('anon refused (today)', run('anon','select overseer_today()'), 'ERR 42501');
+select chk('anon refused (ranking)', run('anon','select overseer_tuesday_ranking()'), 'ERR 42501');
+insert into walkthrough_answer(walkthrough_id,item_id,status) select '00000000-0000-0000-0000-000000000b17', id, 'met' from walkthrough_item where code='A1';
+select chk('a draft she has really started stays visible to her', tod('L',17), '^draft$');
+update overseer_cover set ends_on = overseer__today()-1, starts_on = overseer__today()-5 where id=id('cover');
+select chk('after the window the trainer is back to her own only (today)', tod('L',9), '^none$');
+select chk('after the window the trainer is back to her own only (ranking)', rk('L',9), '^needed$');

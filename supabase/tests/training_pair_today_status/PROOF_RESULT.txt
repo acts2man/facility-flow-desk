@@ -1,0 +1,26 @@
+91 functions
+PASS overseer_today starts as live's body
+PASS overseer_tuesday_ranking starts as live's body
+--- before
+PASS the problem: a home the trainee finished reads as not started for the trainer
+PASS the problem: it is still needed on her ranking
+PASS exactly two functions changed
+--- after
+PASS trainer sees the trainee's finished home as submitted
+PASS trainee sees the trainer's finished home as submitted
+PASS her own finished home still reads submitted
+PASS a home the partner only started is not shown as done
+PASS an empty draft does not hide the partner's finished one
+PASS ranking counts the trainee's finished home
+PASS ranking carries its issue count
+PASS ranking still needs the home that is only started
+PASS a covered overseer who does not share is not counted
+PASS a stranger sees none of these homes
+PASS caregiver refused
+PASS anon refused (today)
+PASS anon refused (ranking)
+PASS a draft she has really started stays visible to her
+PASS after the window the trainer is back to her own only (today)
+PASS after the window the trainer is back to her own only (ranking)
+PASS rollback puts every function back
+pass: 22  fail: 0
