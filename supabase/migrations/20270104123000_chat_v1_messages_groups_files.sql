@@ -397,3 +397,6 @@ begin
     execute format('grant execute on function public.%s to authenticated, service_role', f);
   end loop;
 end $$;
+
+revoke all on function public.chat_attach_record(uuid, text, text, text, bigint) from public, anon;
+revoke all on function public.chat_attachments(text) from public, anon;
