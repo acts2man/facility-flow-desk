@@ -24,6 +24,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
   const [rec, setRec] = useState({});
   const [resend, setResend] = useState(false);
   const [sender, setSender] = useState("");
+  const [senderOk, setSenderOk] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -69,10 +70,14 @@ export default function SendForSignatureDialog({ open, onClose, source, document
             {info.senders?.length > 0 && (
               <div className="border rounded-md p-2 space-y-1">
                 <Label className="text-xs">Send as (the name on the signing emails)</Label>
-                <select className="w-full border rounded-md h-9 px-2 text-sm bg-white" value={sender} onChange={(e) => setSender(e.target.value)}>
+                <select className="w-full border rounded-md h-9 px-2 text-sm bg-white" value={sender} onChange={(e) => { setSender(e.target.value); setSenderOk(false); }}>
                   {info.senders.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
                 </select>
                 <p className="text-xs text-muted-foreground">Picked for you by the document: the home's company for admission forms, Sacramento Senior Care for recuperative program papers. Change it if needed.</p>
+                <label className="flex items-start gap-2 text-xs pt-1">
+                  <input type="checkbox" className="mt-0.5" checked={senderOk} onChange={(e) => setSenderOk(e.target.checked)} />
+                  <span>I checked that <b>{info.senders.find((x) => x.id === sender)?.label || "this company"}</b> is the right company to send this from.</span>
+                </label>
               </div>
             )}
             {info.choices > 0 && <p className="text-xs text-muted-foreground">The resident must pick accept or decline ({info.choices} choice{info.choices === 1 ? "" : "s"}) while signing.</p>}
@@ -92,7 +97,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
         {resend && <label className="text-sm flex items-center gap-2"><input type="checkbox" checked readOnly /> Send again anyway</label>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={send} disabled={busy || !info}>{busy ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}{resend ? "Send again" : "Send for signature"}</Button>
+          <Button onClick={send} disabled={busy || !info || (info.senders?.length > 0 && !senderOk)}>{busy ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}{resend ? "Send again" : "Send for signature"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

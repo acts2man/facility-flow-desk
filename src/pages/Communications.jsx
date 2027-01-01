@@ -541,9 +541,14 @@ export default function Communications() {
   const folders = useMemo(
     () => [
       ...(folderRows || []).map(f => ({ id: f.id, name: f.name })),
-      ...(sharedRows || []).map(f => ({ id: f.id, name: folderPath(sharedRows, f.id), shared: true, department_key: f.department_key })),
+      // A company (LLC) inbox's shared folders are offered only while that inbox (or one of its folders) is open.
+      ...(sharedRows || [])
+        .filter(f => !f.department_key?.startsWith(`${WORKFORCE_DEPARTMENT_KEY}:`)
+          || f.department_key === `${WORKFORCE_DEPARTMENT_KEY}:${activeLlcId}`
+          || f.department_key === (sharedRows || []).find(r => r.id === activeFolderId)?.department_key)
+        .map(f => ({ id: f.id, name: folderPath(sharedRows, f.id), shared: true, department_key: f.department_key })),
     ],
-    [folderRows, sharedRows]
+    [folderRows, sharedRows, activeLlcId, activeFolderId]
   );
 
   // Per-user thread→folder assignments (communication_thread_folder rows for

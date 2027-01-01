@@ -1,13 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { createContext, useContext, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Folder, FolderPlus, Plus, Settings2, Trash2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getDepartmentLabel } from "@/lib/departmentColors";
-import { useAuth } from "@/lib/AuthContext";
-import { getAccessibleDepartments } from "@/lib/threadAccess";
 import { useThreadDropTarget } from "./useThreadDropTarget";
 import {
   RULE_FIELDS, describeRule, validateRuleValue, flattenFolderTree, canNestUnder, folderPath,
@@ -34,7 +31,7 @@ function Row({ f, active, onSelect, onDropThreads, onAdd, onRules, onRename, onD
       <button
         onClick={onSelect}
         aria-current={active ? "true" : undefined}
-        style={{ paddingLeft: 14 + f.depth * 14 }}
+        style={{ paddingLeft: 26 + f.depth * 14 }}
         className={`relative flex-1 min-w-0 h-8 flex items-center gap-2 pr-36 rounded-md text-left text-[13px] cursor-pointer
           ${active ? "bg-primary/10 text-primary font-semibold" : "text-foreground font-medium hover:bg-muted/60"}`}
       >
@@ -121,21 +118,26 @@ function RulesDialog({ folder, rows, rules, onClose, refresh }) {
   );
 }
 
-export default function SharedFoldersSection({ activeFolderId, activeViewType, onSelectFolder, onDropThreads }) {
+/** Lets every inbox row in the sidebar show its own folders without passing props through each panel. */
+export const SharedFolderNavContext = createContext({});
+
+/**
+ * The shared folders of ONE inbox, drawn directly underneath that inbox's row in the sidebar,
+ * with a "New folder" link at the end. `dept` is the folder key: a team inbox's department
+ * (billing, placement, ...) or "workforce:<department_inbox_id>" for a company (LLC) inbox.
+ * `onlyWhenOpen` (company inboxes) hides the whole block unless `open` is true or one of this
+ * inbox's folders is the open view, so the sidebar stays short. The database decides who can
+ * see or change a folder; this only draws what it returns.
+ */
+export function InboxFolders({ dept, label, onlyWhenOpen = false, open = true }) {
   const qc = useQueryClient();
+  const { activeFolderId, activeViewType, onSelectFolder, onDropThreads } = useContext(SharedFolderNavContext);
   const { data: rows = [] } = useSharedFolders();
   const { data: rules = [] } = useQuery({ queryKey: FOLDER_RULES_KEY, queryFn: fetchFolderRules, refetchInterval: 60000 });
   const [rulesFor, setRulesFor] = useState(null);
-
-  const { user, functionalRole } = useAuth();
-  const groups = useMemo(() => {
-    const byDept = {};
-    // Every inbox this person can open gets its own heading and a New folder button,
-    // even before it has a first folder.
-    for (const d of getAccessibleDepartments(user, functionalRole)) byDept[d] ||= [];
-    for (const r of rows) (byDept[r.department_key] ||= []).push(r);
-    return Object.entries(byDept).map(([dept, list]) => ({ dept, list: flattenFolderTree(list) }));
-  }, [rows, user, functionalRole]);
+  const list = useMemo(() => flattenFolderTree(rows.filter((r) => r.department_key === dept)), [rows, dept]);
+  const folderOpen = activeViewType === "folder" && list.some((f) => f.id === activeFolderId);
+  if (onlyWhenOpen && !open && !folderOpen) return null;
 
   const refresh = async () => {
     await Promise.all([
@@ -149,36 +151,29 @@ export default function SharedFoldersSection({ activeFolderId, activeViewType, o
     try { const r = await fn(); if (okMsg) toast.success(okMsg); await refresh(); return r; }
     catch (e) { toast.error(e?.message || "Could not save"); }
   };
+  const name = label || dept;
+  const exists = (n, parent) => rows.some((r) => r.department_key === dept && (r.parent_id || null) === (parent || null) && String(r.name).trim().toLowerCase() === String(n).trim().toLowerCase());
 
-  if (groups.length === 0) return null;
   return (
-    <>
-      {groups.map(({ dept, list }) => (
-        <div key={dept}>
-          <div className="px-3 pt-4 pb-1 flex items-center justify-between">
-            <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90" title={`${getDepartmentLabel(dept)} folders`}>{getDepartmentLabel(dept)} folders</span>
-            <button
-              title="New folder (shared with everyone on this inbox)" aria-label={`New ${getDepartmentLabel(dept)} folder`}
-              className="h-6 px-1.5 flex items-center gap-1 shrink-0 whitespace-nowrap rounded text-[11px] font-medium text-primary hover:bg-primary/10"
-              onClick={() => { const n = window.prompt(`New ${getDepartmentLabel(dept)} folder name (shared with everyone on this inbox)`); if (n) run(() => createSharedFolder(dept, n), "Folder created"); }}
-            ><Plus className="w-3.5 h-3.5" />New folder</button>
-          </div>
-          {list.length === 0 && <div className="px-3.5 py-1 text-[12px] italic text-muted-foreground/70">No folders yet. Click New folder.</div>}
-          {list.map((f) => (
-            <Row
-              key={f.id} f={f}
-              active={activeViewType === "folder" && activeFolderId === f.id}
-              onSelect={() => onSelectFolder?.({ id: f.id, name: f.name, shared: true })}
-              onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "folder", id: f.id }, ids) : undefined}
-              onAdd={() => { const n = window.prompt(`New subfolder inside "${f.name}"`); if (n) run(() => createSharedFolder(dept, n, f.id), "Subfolder created"); }}
-              onRules={() => setRulesFor(f)}
-              onRename={() => { const n = window.prompt("Rename folder", f.name); if (n && n !== f.name) run(() => renameSharedFolder(f.id, n)); }}
-              onDelete={() => { if (window.confirm(`Delete folder "${f.name}" and its subfolders? The emails are not deleted; they go back to the inbox.`)) run(() => deleteSharedFolder(f.id), "Folder deleted"); }}
-            />
-          ))}
-        </div>
+    <div data-testid={`inbox-folders-${dept}`}>
+      {list.map((f) => (
+        <Row
+          key={f.id} f={f}
+          active={activeViewType === "folder" && activeFolderId === f.id}
+          onSelect={() => onSelectFolder?.({ id: f.id, name: f.name, shared: true })}
+          onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "folder", id: f.id }, ids) : undefined}
+          onAdd={() => { const n = window.prompt(`New subfolder inside "${f.name}"`); if (n) { if (exists(n, f.id)) toast.info(`"${n.trim()}" already exists in ${f.name}`); else run(() => createSharedFolder(dept, n, f.id), "Subfolder created"); } }}
+          onRules={() => setRulesFor(f)}
+          onRename={() => { const n = window.prompt("Rename folder", f.name); if (n && n !== f.name) run(() => renameSharedFolder(f.id, n)); }}
+          onDelete={() => { if (window.confirm(`Delete folder "${f.name}" and its subfolders? The emails are not deleted; they go back to the inbox.`)) run(() => deleteSharedFolder(f.id), "Folder deleted"); }}
+        />
       ))}
+      <button
+        title={`New folder inside ${name} (shared with everyone on this inbox)`} aria-label={`New ${name} folder`}
+        className="h-6 w-full pl-[26px] pr-2 flex items-center gap-1.5 whitespace-nowrap rounded text-[11px] font-medium text-primary/90 hover:bg-primary/10"
+        onClick={() => { const n = window.prompt(`New ${name} folder name (shared with everyone on this inbox)`); if (n) { if (exists(n, null)) toast.info(`The folder "${n.trim()}" already exists in ${name}`); else run(() => createSharedFolder(dept, n), "Folder created"); } }}
+      ><Plus className="w-3 h-3" />New folder</button>
       {rulesFor && <RulesDialog folder={rulesFor} rows={rows} rules={rules} onClose={() => setRulesFor(null)} refresh={refresh} />}
-    </>
+    </div>
   );
 }

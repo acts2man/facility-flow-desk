@@ -3,6 +3,7 @@ import { Building2, ChevronDown, ChevronRight } from "lucide-react";
 import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { WORKFORCE_DEPARTMENT_KEY, llcInboxLabel } from "@/lib/llcSenders";
+import { InboxFolders } from "./SharedFoldersSection";
 
 // Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
@@ -90,13 +91,15 @@ export default function LlcInboxSection({ senders = [], allThreads = [], activeL
         {!open && totalUnread > 0 && <UnreadBadge count={totalUnread} />}
       </button>
       {open && senders.map((s) => (
-        <NavRow
-          key={s.llc_id}
-          label={llcInboxLabel(s)}
-          active={activeLlcId === s.llc_id}
-          onClick={() => onSelectLlc?.(s.llc_id, llcInboxLabel(s))}
-          unread={unreadByLlc[s.llc_id]}
-        />
+        <React.Fragment key={s.llc_id}>
+          <NavRow
+            label={llcInboxLabel(s)}
+            active={activeLlcId === s.llc_id}
+            onClick={() => onSelectLlc?.(s.llc_id, llcInboxLabel(s))}
+            unread={unreadByLlc[s.llc_id]}
+          />
+          <InboxFolders dept={`${WORKFORCE_DEPARTMENT_KEY}:${s.llc_id}`} label={llcInboxLabel(s)} onlyWhenOpen open={activeLlcId === s.llc_id} />
+        </React.Fragment>
       ))}
     </>
   );
