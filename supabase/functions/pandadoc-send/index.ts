@@ -52,7 +52,7 @@ async function sw(key: string, path: string, init: RequestInit = {}) {
 
 /** Fields SignWell actually stored on a document, by type (read back, so a tag it did not recognise shows up as zero). */
 const SW_FIELD_TYPES = ["initials", "signature", "checkbox", "date", "select", "text", "dropdown", "autofill_company", "autofill_email", "autofill_first_name", "autofill_last_name", "autofill_name", "autofill_phone", "autofill_title", "autofill_date_signed"];
-async function swFieldTypes(key: string, id: string): Promise<{ counts: Record<string, number>; raw: string }> {
+async function swFieldTypes(key: string, id: string, showRaw = false): Promise<{ counts: Record<string, number>; raw: string }> {
   // SignWell may still be placing the tags for a moment after a draft is created, so look up to three times.
   let counts: Record<string, number> = {}, raw = "";
   for (let i = 0; i < 3; i++) {
@@ -67,7 +67,8 @@ async function swFieldTypes(key: string, id: string): Promise<{ counts: Record<s
       }
     };
     walk(r.body?.fields);
-    raw = `status ${r.status}; keys ${Object.keys(r.body || {}).slice(0, 40).join(",")}; fields ${JSON.stringify(r.body?.fields ?? null).slice(0, 400)}`;
+    // The detailed part is only for the made-up SignWellTest person (test mode): it can hold names once real people use this.
+    raw = `http ${r.status}; doc status ${String(r.body?.status ?? "")}; error_message ${showRaw ? String(r.body?.error_message ?? "").slice(0, 200) : "(hidden)"}; keys ${Object.keys(r.body || {}).slice(0, 40).join(",")}` + (showRaw ? `; fields ${JSON.stringify(r.body?.fields ?? null).slice(0, 400)}` : "");
     if (Object.keys(counts).length) break;
   }
   return { counts, raw };
@@ -85,11 +86,13 @@ async function swCreateChecked(key: string, build: (checkTag: string) => any) {
     made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!made.ok || !made.body?.id) return { made, body };
     const wanted = (body.checkbox_groups || []).length;
-    const got = await swFieldTypes(key, String(made.body.id)).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
+    const got = await swFieldTypes(key, String(made.body.id), body.test_mode === true).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
     const seen = got.counts;
     console.log(`[pandadoc-send] signwell draft fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (tick-box groups asked: ${wanted}) raw: ${got.raw}`);
     if (!wanted || (seen.checkbox || 0) > 0) break;
-    await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
+    // Test mode only: keep the last draft (it emails nobody) so the cause can be read afterwards.
+    if (i === tries.length - 1 && body.test_mode === true) console.log(`[pandadoc-send] kept unsent test draft ${made.body.id}`);
+    else await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
     if (i === tries.length - 1) return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
   }
   const sent = await sw(key, `/documents/${made.body.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
