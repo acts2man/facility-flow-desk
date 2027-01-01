@@ -14,7 +14,7 @@ export function decideCaller(i: {
   action: string; cronToken: string; bodyToken: unknown; bearer: string; anonKey: string; serviceKey: string;
   safeEqual: (a: string, b: string) => boolean;
 }): Caller {
-  if (i.action === "send_due") {
+  if (i.action === "send_due" || i.action === "send_tasks") {
     if (i.cronToken && typeof i.bodyToken === "string" && i.safeEqual(i.bodyToken, i.cronToken)) return { kind: "cron" };
     return { kind: "refused", status: 401, reason: "not_allowed" };
   }
@@ -38,9 +38,11 @@ export type TaskPush = { id: string; user_id: string; body: string; url: string;
 // Internal Chat uses the same queue with ONE fixed sentence (chat_push_on_message) and opens Communications.
 export const CHAT_SENTENCE = "You have a new chat message. Open the CRM.";
 
+export const CHAT_MENTION_SENTENCE = "You were mentioned in a chat. Open the CRM.";
+
 export function taskPayload(t: Pick<TaskPush, "id" | "body" | "url">): string | null {
-  if (t.body === CHAT_SENTENCE) {
-    return JSON.stringify({ title: "Chat", body: CHAT_SENTENCE, url: "/communications", tag: `chat-${t.id}` });
+  if (t.body === CHAT_SENTENCE || t.body === CHAT_MENTION_SENTENCE) {
+    return JSON.stringify({ title: "Chat", body: t.body, url: "/communications", tag: `chat-${t.id}` });
   }
   if (!isPrivateSubject(t.body)) return null;
   const url = safeUrl(t.url);

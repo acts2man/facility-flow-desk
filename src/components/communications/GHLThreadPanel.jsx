@@ -15,6 +15,12 @@ import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, de
 import { useLlcSenders, findLlcSender, isWorkforceThread } from "@/lib/llcSenders";
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
+import {
+  chatMeta, chatSeenBy, chatAttachments, chatEdit, chatDelete, chatAttachFile,
+  parseChatNotes, mentionQuery, mentionMatches, applyMention, seenByLine,
+  CHAT_META_KEY, CHAT_FILES_KEY, CHAT_SEEN_KEY,
+} from "@/lib/chatV1";
+import { ChatFiles, ChatOwnActions, PendingFiles, MentionList, ChatGroupDialog, GroupButton, ChatSearchBox } from "@/components/communications/chat/ChatExtras";
 import { stripThemeForegroundColor } from "@/lib/emailHtmlColors";
 import { openEmailLinksInNewTab } from "@/lib/emailLinks";
 import { isProtectedConversation } from "@/lib/secureEmail";
@@ -516,11 +522,15 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
 // Internal-chat bubble. Cleaned-up version of the original MessageBubble:
 // theme-aware colors instead of hardcoded #111 / #fff, consistent radius,
 // tighter spacing. Email threads no longer use this — see EmailMessageCard.
-function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) {
+function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer, chat }) {
   const isInternal = msg.direction === "internal";
   const isInbound = msg.direction === "inbound";
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
-  const body = msg.body_text || (hasRichBody ? msg.body_html.replace(/<[^>]+>/g, " ").trim() : "") || "(No content)";
+  const chatDeleted = !!(chat && chat.meta?.deleted_at);
+  const chatEdited = !!(chat && chat.meta?.edited_body && !chatDeleted);
+  const body = chatDeleted
+    ? "This message was deleted."
+    : (chatEdited ? chat.meta.edited_body : (msg.body_text || (hasRichBody ? msg.body_html.replace(/<[^>]+>/g, " ").trim() : "") || "(No content)"));
   const timeLabel = formatMsgTime(msgTimestamp(msg));
 
   // "isMine" is determined by comparing the MESSAGE's sender email to the
@@ -591,11 +601,14 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
           whiteSpace: hasRichBody ? "normal" : "pre-wrap",
           wordBreak: "break-word",
         }}>
-          {hasRichBody
+          {hasRichBody && !chatDeleted && !chatEdited
             ? <div dangerouslySetInnerHTML={{ __html: openEmailLinksInNewTab(stripThemeForegroundColor(msg.body_html)) }} />
-            : body}
+            : <span style={chatDeleted ? { fontStyle: "italic", opacity: 0.7 } : undefined}>{body}</span>}
+          {chatEdited && <span style={{ fontSize: "0.6875rem", opacity: 0.7 }}> (edited)</span>}
+          {chat && !chatDeleted && <ChatFiles files={chat.files} />}
         </div>
-        {(msg.attachment_count > 0 || msg.attachment_count == null) && (
+        {chat && isMine && !chatDeleted && <ChatOwnActions onEdit={() => chat.onEdit(msg, body)} onDelete={() => chat.onDelete(msg)} />}
+        {!chat && (msg.attachment_count > 0 || msg.attachment_count == null) && (
           <AttachmentList
             messageId={msg.id}
             expectedCount={msg.attachment_count || 0}
@@ -722,17 +735,54 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
   const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
   const llcHeaderLabel = llcSender?.display_name || "Timesheets";
 
+  // ---- Internal Chat v1: files, @mentions, edit / delete, seen by, groups, search ----
+  const [chatFiles, setChatFiles] = useState([]);
+  const [groupOpen, setGroupOpen] = useState(false);
+  const chatNotes = parseChatNotes(thread);
+  const { data: chatPeopleRaw = [] } = useQuery({
+    queryKey: ["dm-picker-users"],
+    queryFn: async () => (await base44.functions.invoke("listInternalChatUsers", {}))?.data?.users || [],
+    staleTime: 60000,
+    enabled: !!thread?.id && isInternalThread,
+  });
+  const chatPeople = chatPeopleRaw
+    .filter(u => chatNotes.ids.includes(u.id) && u.id !== user?.id)
+    .map(u => ({ id: u.id, name: `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email }));
+  const chatMatches = mentionMatches(mentionQuery(body), chatPeople);
+  const { data: chatMetaRows = [] } = useQuery({
+    queryKey: [CHAT_META_KEY, thread?.id],
+    queryFn: () => chatMeta(thread.id),
+    enabled: !!thread?.id && isInternalThread, refetchInterval: 15000, retry: false,
+  });
+  const { data: chatFileRows = [] } = useQuery({
+    queryKey: [CHAT_FILES_KEY, thread?.id],
+    queryFn: () => chatAttachments(thread.id),
+    enabled: !!thread?.id && isInternalThread, refetchInterval: 15000, retry: false,
+  });
+  const { data: chatSeenRows = [] } = useQuery({
+    queryKey: [CHAT_SEEN_KEY, thread?.id],
+    queryFn: () => chatSeenBy(thread.id),
+    enabled: !!thread?.id && isInternalThread, refetchInterval: 15000, retry: false,
+  });
+  const refreshChat = () => {
+    qc.invalidateQueries({ queryKey: ["thread-messages", thread?.id] });
+    qc.invalidateQueries({ queryKey: [CHAT_META_KEY, thread?.id] });
+    qc.invalidateQueries({ queryKey: [CHAT_FILES_KEY, thread?.id] });
+  };
+
   const sendInternalMutation = useMutation({
     mutationFn: async () => {
-      if (!body.trim()) throw new Error("Message is required");
-      await base44.entities.CommunicationMessage.create({
+      if (!body.trim() && chatFiles.length === 0) throw new Error("Message is required");
+      const created = await base44.entities.CommunicationMessage.create({
         thread_id: thread.id,
         channel: "internal",
         direction: "internal",
         from_email: user?.email || "",
         from_name: `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email || "Unknown",
-        body_text: body.trim(),
+        body_text: body.trim() || "(file)",
+        attachment_count: chatFiles.length,
       });
+      for (const f of chatFiles) await chatAttachFile(thread.id, created.id, f);
       await base44.entities.CommunicationThread.update(thread.id, {
         last_message_at: new Date().toISOString(),
         status: "open",
@@ -740,12 +790,25 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
     },
     onSuccess: () => {
       setBody("");
-      qc.invalidateQueries({ queryKey: ["thread-messages", thread?.id] });
+      setChatFiles([]);
+      refreshChat();
       qc.invalidateQueries({ queryKey: ["comm-threads-main"] });
       qc.invalidateQueries({ queryKey: ["comm-threads-internal"] });
       if (onThreadUpdated) onThreadUpdated();
     },
+    onError: (e) => window.alert(e?.message || "Could not send. Nothing was lost; try again."),
   });
+  const chatEditOrDelete = {
+    onEdit: async (msg, current) => {
+      const next = window.prompt("Edit your message (the original is kept on record):", current);
+      if (next == null || !next.trim() || next.trim() === current) return;
+      try { await chatEdit(msg.id, next.trim()); refreshChat(); } catch (e) { window.alert(e?.message || "Could not edit."); }
+    },
+    onDelete: async (msg) => {
+      if (!window.confirm("Delete this message? It will show as deleted; a record is kept.")) return;
+      try { await chatDelete(msg.id); refreshChat(); } catch (e) { window.alert(e?.message || "Could not delete."); }
+    },
+  };
 
   if (!thread) {
     return (
@@ -848,6 +911,11 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
           contactName={inboundDisplayName}
           isAdmin={isAdmin}
           viewer={user}
+          chat={{
+            meta: chatMetaRows.find(r => String(r.message_id) === String(msg.id)),
+            files: chatFileRows.filter(r => String(r.message_id) === String(msg.id)),
+            ...chatEditOrDelete,
+          }}
           onDelete={id => { if (window.confirm("Delete this message?")) deleteMsgMutation.mutate(id); }}
         />
       );
@@ -925,6 +993,8 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
 
         {/* Right-side actions: star + ••• */}
         <div className="flex items-center gap-1.5 relative">
+          {isInternalThread && <ChatSearchBox onOpenThread={onOpenThread} />}
+          {isInternalThread && chatNotes.isGroup && <GroupButton onClick={() => setGroupOpen(true)} />}
           <button
             title="Star"
             className="w-7 h-7 rounded-md border border-border bg-transparent flex items-center justify-center
@@ -999,7 +1069,15 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
             No messages in this thread yet
           </p>
         ) : rendered}
+        {isInternalThread && (() => {
+          const mine = [...messages].reverse().find(m => (m.from_email || "").toLowerCase() === (user?.email || "").toLowerCase());
+          const line = mine ? seenByLine(chatSeenRows, msgTimestamp(mine)) : "";
+          return line ? <div style={{ textAlign: "right", fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))" }}>{line}</div> : null;
+        })()}
       </div>
+      {isInternalThread && chatNotes.isGroup && (
+        <ChatGroupDialog thread={thread} open={groupOpen} onClose={() => setGroupOpen(false)} onDone={onThreadUpdated} />
+      )}
 
       {/* For NON-internal threads the docked composer is gone — the
           reading pane gets the full vertical space and Reply / Reply All /
@@ -1024,10 +1102,12 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
               <span>→</span>
               <span>{headerName}</span>
             </div>
+            <MentionList matches={chatMatches} onPick={m => setBody(applyMention(body, m.name))} />
+            <PendingFiles files={chatFiles} onRemove={i => setChatFiles(chatFiles.filter((_, j) => j !== i))} />
             <textarea
               value={body}
               onChange={e => setBody(e.target.value)}
-              placeholder="Send a message..."
+              placeholder="Send a message... (type @ to mention someone)"
               style={{
                 width: "100%", minHeight: "50px", resize: "none",
                 border: "1px solid hsl(var(--border))", borderRadius: "0.5rem",
@@ -1038,7 +1118,7 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  if (body.trim() && !isReadOnly) sendInternalMutation.mutate();
+                  if ((body.trim() || chatFiles.length) && !isReadOnly) sendInternalMutation.mutate();
                 }
               }}
             />
@@ -1046,17 +1126,21 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
               display: "flex", alignItems: "center", justifyContent: "space-between",
               marginTop: "0.4rem",
             }}>
-              <span style={{ fontSize: "0.625rem", color: "hsl(var(--muted-foreground))" }}>
+              <span style={{ fontSize: "0.625rem", color: "hsl(var(--muted-foreground))", display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
+                <label title="Attach files or photos (25 MB each)" style={{ cursor: "pointer", display: "inline-flex" }}>
+                  <Paperclip className="w-[0.9rem] h-[0.9rem]" />
+                  <input type="file" multiple style={{ display: "none" }} onChange={e => { setChatFiles([...chatFiles, ...Array.from(e.target.files || [])].slice(0, 10)); e.target.value = ""; }} />
+                </label>
                 Enter to send · Shift+Enter for new line
               </span>
               <button
                 onClick={() => { if (!isReadOnly) sendInternalMutation.mutate(); }}
-                disabled={isReadOnly || !body.trim() || sendInternalMutation.isPending}
+                disabled={isReadOnly || (!body.trim() && chatFiles.length === 0) || sendInternalMutation.isPending}
                 title={isReadOnly ? READ_ONLY_MESSAGE : undefined}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border-none
                   bg-foreground text-background text-xs font-semibold
                   transition-opacity duration-150 motion-reduce:transition-none
-                  ${(isReadOnly || !body.trim() || sendInternalMutation.isPending) ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:opacity-90"}`}
+                  ${(isReadOnly || (!body.trim() && chatFiles.length === 0) || sendInternalMutation.isPending) ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:opacity-90"}`}
               >
                 {sendInternalMutation.isPending
                   ? <Loader2 className="w-[0.8125rem] h-[0.8125rem] animate-spin motion-reduce:animate-none" />

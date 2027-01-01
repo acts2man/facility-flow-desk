@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
+import { supabase } from "@/lib/supabaseClient";
+import { CHAT_UNREAD_QUERY_KEY, chatUnreadByThread } from "@/lib/chatUnread";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X, Ban,
@@ -80,7 +82,17 @@ export default function GHLInboxPanel({
 }) {
   const { user } = useAuth();
   const qc = useQueryClient();
-  const { isThreadUnread } = useThreadReadState();
+  const { isThreadUnread: isEmailThreadUnread } = useThreadReadState();
+  // Chats are unread by what the database says (chat_unread_counts), not by the email read flag.
+  const { data: chatUnreadRows = [] } = useQuery({
+    queryKey: [CHAT_UNREAD_QUERY_KEY, user?.id],
+    queryFn: async () => { const { data, error } = await supabase.rpc("chat_unread_counts"); if (error) throw error; return Array.isArray(data) ? data : []; },
+    enabled: !!user?.id, staleTime: 15000, retry: false,
+  });
+  const chatUnreadMap = useMemo(() => chatUnreadByThread(chatUnreadRows), [chatUnreadRows]);
+  const isThreadUnread = (t) => (t?.source_channel === "internal" || t?.inbox_type === "internal" || t?.department_key === "internal")
+    ? !!chatUnreadMap[String(t.id)]
+    : isEmailThreadUnread(t);
   const [search, setSearch] = useState("");
   // Threads the server found with every typed word somewhere in the messages.
   const bodyHitIds = serverSearchHitIds;
