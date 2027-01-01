@@ -23,3 +23,16 @@ export default function ProtectedEmailToggle({ state, onChange, disabled = false
     </label>
   );
 }
+
+/** Shown on a sent or received email that used a protected address. */
+export function ProtectedBadge() {
+  return (
+    <span
+      title="This email went through the protected email service."
+      className="inline-flex items-center gap-1 shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-foreground"
+    >
+      <Lock size={11} aria-hidden="true" />
+      Protected
+    </span>
+  );
+}

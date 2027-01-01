@@ -6,7 +6,7 @@ import { splitAddressList } from "@/lib/replyAllRecipients";
 
 export const SECURE_DOMAIN = "secure.sacseniorcarecrm.com";
 export const SECURE_EMAIL_MODE_KEY = "secure_email_mode";
-export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com"];
+export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org", "mastercareplan.com"];
 const OWN_DOMAINS = new Set(["sacseniorcarecrm.com", "inbox.sacseniorcarecrm.com", SECURE_DOMAIN]);
 
 export function parseSecureMode(v) {
@@ -49,15 +49,15 @@ export function isProtectedConversation(messages) {
  */
 export function protectedState({ mode, functionalRole, ticked, recipients, conversationProtected, fromEmail }) {
   if (mode !== "test" && mode !== "on") return { visible: false, locked: false, on: false, note: "" };
-  const anthem = mode === "on" && splitAddressList(recipients).some(isAlwaysProtected);
-  const locked = !!conversationProtected || anthem;
+  const always = mode === "on" && splitAddressList(recipients).some(isAlwaysProtected);
+  const locked = !!conversationProtected || always;
   const on = locked || !!ticked;
   const twin = secureTwin(fromEmail);
   const visible = locked || (mode === "on" ? !!twin : canWriteAppConfig(functionalRole));
   let note = "Tick this when the email names a resident or has health details.";
   if (on && !twin) note = "This inbox does not have a protected address yet, so this email will not send.";
   else if (conversationProtected) note = `This conversation is protected. Sends from ${twin}.`;
-  else if (anthem) note = `Email to Anthem is always protected. Sends from ${twin}.`;
+  else if (always) note = `Email to this address is always protected. Sends from ${twin}.`;
   else if (on) note = `Sends from ${twin}.`;
   return { visible, locked, on: visible && on, note };
 }
