@@ -1,0 +1,48 @@
+// SignWell provider rules (no network). Made-up people only.
+import { describe, it, expect } from "vitest";
+import { addSigningTags } from "../../../supabase/functions/_shared/pandadocFieldTags.ts";
+import { buildSignwellBody, chooseProvider, hideTagText, isLive, mapSignwellStatus, signwellFormat, signerNumbers } from "../../../supabase/functions/_shared/signwellSend.ts";
+import { LIC_604 } from "./fixtures/admissionForms.js";
+
+const people = [
+  { role: "resident", name: "Test Person", email: "a@example.com" },
+  { role: "administrator", name: "Test Admin", email: "b@example.com" },
+];
+
+describe("signwell", () => {
+  it("numbers signers in recipient order", () => {
+    expect(signerNumbers(people)).toEqual({ resident: 1, administrator: 2 });
+  });
+  it("writes SignWell tags and keeps PandaDoc tags as default", () => {
+    const sw = addSigningTags(LIC_604, { resident: true, administrator: true }, signwellFormat(people));
+    expect(sw.xml).toContain("{{signature:1:y}}");
+    expect(sw.xml).toContain("{{signature:2:y}}");
+    expect(sw.xml).toContain("{{initial:1:y}}");
+    expect(sw.xml).not.toContain("{signature:resident");
+    expect(addSigningTags(LIC_604, { resident: true }).xml).toContain("{signature:resident___}");
+  });
+  it("makes tag text white and leaves other text alone", () => {
+    const xml = '<w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>Sign: {{signature:1:y}} end</w:t></w:r></w:p>';
+    const out = hideTagText(xml);
+    expect(out).toContain('<w:color w:val="FFFFFF"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">{{signature:1:y}}</w:t>');
+    expect(out).toContain(">Sign: </w:t>");
+    expect(out).toContain("> end</w:t>");
+  });
+  it("builds one document with one file, test mode on by default", () => {
+    const b = buildSignwellBody("Form", "f.docx", "QQ==", people, { testMode: true, message: "m", metadata: { a: "b" } });
+    expect(b.files).toHaveLength(1);
+    expect(b.test_mode).toBe(true);
+    expect(b.text_tags).toBe(true);
+    expect(b.recipients.map((r) => r.id)).toEqual(["1", "2"]);
+  });
+  it("maps statuses, picks provider, live switch", () => {
+    expect(mapSignwellStatus("Completed")).toBe("completed");
+    expect(mapSignwellStatus("Canceled")).toBe("voided");
+    expect(mapSignwellStatus("Viewed")).toBe("viewed");
+    expect(mapSignwellStatus("weird")).toBe(null);
+    expect(chooseProvider(undefined)).toBe("pandadoc");
+    expect(chooseProvider(" SignWell ")).toBe("signwell");
+    expect(isLive("on")).toBe(true);
+    expect(isLive(undefined)).toBe(false);
+  });
+});

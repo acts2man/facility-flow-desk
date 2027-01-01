@@ -19,6 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
+import { buildSignwellBody, chooseProvider, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -41,6 +42,17 @@ const pdError = (r: { status: number; body: any }) =>
   : r.status === 403 ? `PandaDoc refused: ${r.body?.detail || r.body?.info_message || "check the plan's usage limit, and that sandbox keys only send to your own email domain"}.`
   : `PandaDoc error ${r.status}: ${String(r.body?.detail || r.body?.info_message || r.body?.raw || "").slice(0, 200)}`;
 
+async function sw(key: string, path: string, init: RequestInit = {}) {
+  const r = await fetch(`${SIGNWELL_API}${path}`, { ...init, headers: { "X-Api-Key": key, Accept: "application/json", ...(init.headers || {}) } });
+  const text = await r.text();
+  let body: any = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
+  return { ok: r.ok, status: r.status, body };
+}
+const swError = (r: { status: number; body: any }) =>
+  r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
+  : `SignWell error ${r.status}: ${String(r.body?.message || r.body?.error || r.body?.raw || JSON.stringify(r.body?.errors || "")).slice(0, 200)}`;
+
 // "Check for signed copy": no webhook needed. Asks PandaDoc for the status of this person's requests, and for each one
 // that is completed and not yet filed, downloads the signed PDF and files it as "Signed - <name>" on the resident / lead.
 async function syncRequests(payload: any) {
@@ -48,22 +60,27 @@ async function syncRequests(payload: any) {
   const leadId = String(payload?.lead_id ?? "");
   const ownerCol = UUID.test(residentId) ? "resident_id" : UUID.test(leadId) ? "lead_id" : "";
   if (!ownerCol) return json({ success: false, error: "resident_id or lead_id is required." });
-  const key = Deno.env.get("PANDADOC_API_KEY");
-  if (!key) return json({ success: false, error: "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+  const key = Deno.env.get("PANDADOC_API_KEY") || "";
+  const swKey = Deno.env.get("SIGNWELL_API_KEY") || "";
   const supa = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const { data: rows } = await supa.from("esign_request").select("*").eq(ownerCol, ownerCol === "resident_id" ? residentId : leadId).is("signed_document_id", null).limit(20);
   let filed = 0, updated = 0;
   const notes: string[] = [];
   for (const r of rows || []) {
     if (["declined", "expired", "voided"].includes(r.status)) continue;
-    const s = await pd(key, `/documents/${r.provider_document_id}`);
-    if (!s.ok) { notes.push(pdError(s)); continue; }
-    const next = nextStatus(r.status, mapStatus(s.body?.status));
+    const isSw = r.provider === "signwell";
+    if (isSw ? !swKey : !key) { notes.push(isSw ? "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." : "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing."); continue; }
+    const s = isSw ? await sw(swKey, `/documents/${r.provider_document_id}`) : await pd(key, `/documents/${r.provider_document_id}`);
+    if (!s.ok) { notes.push(isSw ? swError(s) : pdError(s)); continue; }
+    const next = nextStatus(r.status, isSw ? mapSignwellStatus(s.body?.status) : mapStatus(s.body?.status));
     const now = new Date().toISOString();
     if (next !== r.status) { await supa.from("esign_request").update({ status: next, last_event_at: now, ...(next === "completed" ? { completed_at: now } : {}) }).eq("id", r.id); updated++; }
     if (next !== "completed") continue;
     let pdf: Uint8Array | null = null;
-    for (const path of [`/documents/${r.provider_document_id}/download-protected`, `/documents/${r.provider_document_id}/download`]) {
+    if (isSw) {
+      const d = await fetch(`${SIGNWELL_API}/documents/${r.provider_document_id}/completed_pdf`, { headers: { "X-Api-Key": swKey } });
+      if (d.ok) { const b = new Uint8Array(await d.arrayBuffer()); if (b.length > 4 && b[0] === 0x25 && b[1] === 0x50) pdf = b; }
+    } else for (const path of [`/documents/${r.provider_document_id}/download-protected`, `/documents/${r.provider_document_id}/download`]) {
       const d = await fetch(`${API}${path}`, { headers: { Authorization: `API-Key ${key}` } });
       if (d.ok && (d.headers.get("content-type") || "").includes("pdf")) { pdf = new Uint8Array(await d.arrayBuffer()); break; }
     }
@@ -140,8 +157,9 @@ Deno.serve(async (req) => {
     if (!cleaned.ok) return json({ success: false, error: cleaned.error });
     const unused = cleaned.recipients.filter((r) => !present.includes(r.role));
     if (unused.length) return json({ success: false, error: `This form has no signing spot for the ${unused[0].role.replace("_", " ")}.` });
-    const key = Deno.env.get("PANDADOC_API_KEY");
-    if (!key) return json({ success: false, error: "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+    const provider = chooseProvider(Deno.env.get("ESIGN_PROVIDER"));
+    const key = Deno.env.get(provider === "signwell" ? "SIGNWELL_API_KEY" : "PANDADOC_API_KEY");
+    if (!key) return json({ success: false, error: provider === "signwell" ? "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." : "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
 
     // 4. One open request per document.
     const ownerCol = source === "resident" ? "resident_id" : "lead_id";
@@ -153,9 +171,26 @@ Deno.serve(async (req) => {
     // 5. Put the tags on the Word file for the people who sign, and upload to PandaDoc.
     const assigned: Partial<Record<SignerRole, boolean>> = {};
     for (const r of cleaned.recipients) assigned[r.role] = true;
-    const tagged = addSigningTags(xml, assigned);
-    zip.file("word/document.xml", tagged.xml);
+    const tagged = addSigningTags(xml, assigned, provider === "signwell" ? signwellFormat(cleaned.recipients) : undefined);
+    zip.file("word/document.xml", provider === "signwell" ? hideTagText(tagged.xml) : tagged.xml);
     const bytes = zip.generate({ type: "uint8array" }) as Uint8Array;
+    if (provider === "signwell") {
+      // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.
+      const body = buildSignwellBody(docName, `${docId}.docx`, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")), cleaned.recipients,
+        { testMode: !isLive(Deno.env.get("SIGNWELL_LIVE")), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId } });
+      const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
+      const swId = String(made.body.id);
+      const ownerId2 = String(row[ownerCol] ?? "");
+      const rec2 = { provider: "signwell", provider_document_id: swId, source_kind: source, source_document_id: docId, from_generated: generated, document_name: docName,
+        status: "sent", recipients: cleaned.recipients, sent_by: access.userId, [ownerCol]: ownerId2 };
+      const ins2 = await supa.from("esign_request").insert(rec2);
+      if (ins2.error) {
+        console.error("[pandadoc-send] record failed", ins2.error.message);
+        return json({ success: true, sent: true, record_error: "Sent, but the CRM could not record it. Do not send it again.", provider_document_id: swId, tags: tagged.tags.length });
+      }
+      return json({ success: true, sent: true, provider: "signwell", test_mode: body.test_mode, provider_document_id: swId, tags: tagged.tags.length });
+    }
     const data = buildCreateData(docName, cleaned.recipients, { crm_source: source, crm_document_id: docId });
     const form = new FormData();
     form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), `${docId}.docx`);

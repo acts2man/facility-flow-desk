@@ -37,7 +37,7 @@ export default function SendForSignatureDialog({ open, onClose, source, document
       const recipients = {};
       for (const role of info.roles_present) recipients[role] = rec[role];
       const res = await sendForSignature({ source, documentId, recipients, resend, generated });
-      toast({ title: "Sent for signature", description: res.record_error || "Each person gets an email from PandaDoc. The signed copy files here when everyone has signed." });
+      toast({ title: "Sent for signature", description: res.record_error || "Each person gets an email with the link to sign. The signed copy files here when everyone has signed." });
       onSent?.();
       onClose();
     } catch (e) {
