@@ -1807,12 +1807,21 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
 - **Overseers pick each resident's pharmacy (2026-12-29, migration `20261229202300`, owner decision).** On the Pharmacy card at the
   top of the MAR tab an Administrator Overseer can now pick a listed pharmacy or write in "Other" for residents in her own homes.
   Her save goes through `overseer_set_resident_pharmacy()` (SECURITY DEFINER, `overseer__is_overseer()` + `overseer_can_access_resident()`),
-  which writes only the six pharmacy columns of that resident; she still cannot edit the shared pharmacy list or anything else on the
-  MAR (medications stay view-only for her, `src/lib/marPhase.js`). Client switch `OVERSEER_PHARMACY_PICK_ENABLED` in `src/lib/pharmacy.js`.
+  which writes only the six pharmacy columns of that resident; she still cannot edit the shared pharmacy list
+  (medications are the next bullet). Client switch `OVERSEER_PHARMACY_PICK_ENABLED` in `src/lib/pharmacy.js`.
   `generate_overseer_pharmacy_tasks()` (job `overseer-pharmacy-tasks-daily`, weekdays 15:26 UTC, plus one run at deploy) gives each
   overseer one task per home ("Pick each resident's pharmacy - Home #N", task_type `overseer_pharmacy`) listing the active residents
   with no pharmacy; same homes and one-overseer rule as the form renewal tasks, list rewritten each run, closes itself when empty.
   Homes with no overseer get no task. Proof: `bash scripts/verify-overseer-resident-pharmacy-sql.sh`.
+- **Overseers add and edit medications (2027-01-01, owner decision; replaces the 2026-12-02 view-only rule).** On a resident's MAR
+  tab an Administrator Overseer has Add Medication and the edit pencil, for residents in her own homes and in homes she covers
+  today (a cover or training pair, until its end date). Switch `OVERSEER_MAR_EDIT_ENABLED` in `src/lib/marPhase.js`; the database
+  decides the homes (`overseer_can_access_resident()` in the `medication` insert / update policies and the restrictive
+  `medication_overseer_home_lock`). Every add and edit is kept in `medication_audit` (real login, time, old row, new row). She
+  cannot delete a medication (she sets its status to Discontinued), review an uploaded medication list, or scan a bottle. Dose
+  logging is closed to her in the database too (restrictive `medication_log_overseer_no_insert` / `_no_update`, migration
+  `20270104163000`), and the Log buttons stay hidden for every role: paper is still the record.
+  Proof: `bash scripts/verify-overseer-medication-entry-sql.sh`.
 - **Medication list upload, AI read, compare to the MAR (2026-12-24, migration `20261224041700`, edge function `read-med-list`).**
   On a resident's MAR tab (desktop and phone) the "Medication list" card lets an edit-level login upload an updated list (PDF or
   photo, one file per upload) and say whether it is the whole current list or only changes. The AI only READS the sheet
@@ -1828,8 +1837,8 @@ Added 2026-12-22 (the live function had been a temporary 503 shut-off stub since
   overseer on her own homes' residents, no client write grant); private bucket `medication-lists`; functions `med_list_read_start`
   (caller; limits 20/login/hour, 15/resident/day, 200/day), `med_list_read_finish` (service_role only), `med_list_line_decide`,
   `med_list_import_close`. One gate, `med_list_can_review()` = `medication_access_level() = 'edit'` (client
-  `canReviewMedList`, `src/lib/medListReview.js`); the Administrator Overseer sees the list read-only because her MAR is view-only
-  (phase 1) and will approve only if that one function is changed. No resident name goes to the model and no alert, email or log
+  `canReviewMedList`, `src/lib/medListReview.js`); the Administrator Overseer sees the list read-only (she adds and edits
+  medications by hand) and will approve only if that one function is changed. No resident name goes to the model and no alert, email or log
   carries a medication. The model call uses `ANTHROPIC_API_KEY`, optional `MED_LIST_MODEL`. Declared in `config.toml`, so a merge
   deploys it. Fax / low-stock messages to the pharmacy are NOT part of this (separate work). Proof:
   `bash scripts/verify-med-list-import-sql.sh`; tests `src/lib/__tests__/medListReview.test.js`.

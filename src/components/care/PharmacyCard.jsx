@@ -25,7 +25,7 @@ import {
 //    PHARMACY row, so the new value shows on every resident who uses it.
 //  - "Other": a name line plus the same four boxes, saved on the resident.
 //  - Read-only for anyone who may not edit. The Administrator Overseer may pick her residents' pharmacy (owner decision
-//    2026-12-29; the rest of her MAR tab stays view-only) through overseer_set_resident_pharmacy(); she never edits the shared list.
+//    2026-12-29) through overseer_set_resident_pharmacy(); she never edits the shared list.
 //
 // Gates use the REAL identity (actualUser / actualFunctionalRole), never the impersonated one, like the rest of the MAR tab.
 

@@ -12,7 +12,7 @@ export const NO_CHOICE = "";
 
 /**
  * The Administrator Overseer may pick each resident's pharmacy for her own homes (owner decision 2026-12-29). This is the
- * pharmacy only: medications on her MAR tab stay view-only (src/lib/marPhase.js). The database enforces her homes
+ * pharmacy only; adding and editing medications has its own switch (src/lib/marPhase.js). The database enforces her homes
  * (overseer_set_resident_pharmacy, migration 20261229202300).
  */
 export const OVERSEER_PHARMACY_PICK_ENABLED = true;
@@ -147,7 +147,7 @@ export function pharmacyOptions(pharmacies, selectedId) {
  *                        the database lets write the shared pharmacy list (public.can_manage_sensitive_resident_data()).
  *   isOverseer           the real functional role is home_overseer
  *   overseerEditEnabled  OVERSEER_PHARMACY_PICK_ENABLED: the overseer may pick her residents' pharmacy (owner decision
- *                        2026-12-29), while the rest of her MAR tab stays view-only (canOverseerEditMar() is still false)
+ *                        2026-12-29); medications have their own switch, canOverseerEditMar()
  *
  *   canPick         may change which pharmacy THIS resident uses (and the write-in values)
  *   canEditContact  may edit the shared pharmacy row, which changes it for every resident on it
