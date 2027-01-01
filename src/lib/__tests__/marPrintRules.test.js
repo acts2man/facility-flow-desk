@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { effectiveEndDate, weekSheets, greyedDates, marOrdered, splitFrequency, isPrn, marBlock, lic622Rows, cleanFacilityName, printWarnings, daysInMonth } from "@/lib/marPrintRules";
+import { durationNeedsConfirm, weekSheets, greyedDates, marOrdered, splitFrequency, isPrn, marBlock, lic622Rows, cleanFacilityName, printWarnings, daysInMonth } from "@/lib/marPrintRules";
 
 // Invented data only.
 describe("weekSheets", () => {
@@ -71,24 +71,26 @@ describe("blocks and rows", () => {
   });
 });
 
-describe("duration from the note (invented data)", () => {
+describe("duration written only as text (invented data)", () => {
   const med = { medication_name: "X", frequency: "Mon, Wed, Fri (9AM)", status: "active", start_date: "2027-01-06", days_of_week: [1, 3, 5], duration_note: "21 days, refill by primary doctor" };
   const dates = weekSheets(2027, 1).flatMap((w) => w.dates);
-  it("ends 21 calendar days from the start (start = day 1) and greys the rest", () => {
-    expect(effectiveEndDate(med)).toBe("2027-01-26");
+  it("never shades days from free text: a supply that continues stays open", () => {
     const g = greyedDates(med, dates);
-    expect(g.has("2027-01-25")).toBe(false); // Monday, still due
-    expect(g.has("2027-01-27")).toBe(true);
-    expect(g.has("2027-01-29")).toBe(true);
-    expect(g.has("2027-01-04")).toBe(true); // before the start
+    expect(g.has("2027-01-27")).toBe(false);
+    expect(g.has("2027-01-29")).toBe(false);
+    expect(g.has("2027-01-04")).toBe(true); // before the start date
   });
-  it("a real end date wins; no start date or no number means no end", () => {
-    expect(effectiveEndDate({ ...med, end_date: "2027-01-15" })).toBe("2027-01-15");
-    expect(effectiveEndDate({ ...med, start_date: null })).toBeNull();
-    expect(effectiveEndDate({ ...med, duration_note: "until better" })).toBeNull();
+  it("prints a visible confirm note and reports it for the Needs a person box", () => {
+    expect(durationNeedsConfirm(med)).toBe("21 days noted, no end date: confirm with prescriber or pharmacy");
+    expect(marBlock(med).instruction).toContain("21 days noted, no end date: confirm with prescriber or pharmacy");
   });
-  it("prints the derived last day in the instruction", () => {
-    expect(marBlock(med).instruction).toContain("Last day 01/26/2027");
-    expect(marBlock({ ...med, end_date: "2027-01-15" }).instruction).not.toContain("Last day");
+  it("only a real end date shades, and then no confirm note", () => {
+    const withEnd = { ...med, end_date: "2027-01-26" };
+    expect(greyedDates(withEnd, dates).has("2027-01-27")).toBe(true);
+    expect(durationNeedsConfirm(withEnd)).toBeNull();
+    expect(marBlock(withEnd).instruction).not.toContain("noted, no end date");
+  });
+  it("other wording gives no note", () => {
+    expect(durationNeedsConfirm({ ...med, duration_note: "until better" })).toBeNull();
   });
 });

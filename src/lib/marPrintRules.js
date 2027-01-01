@@ -62,8 +62,8 @@ export function marBlock(med) {
   if (days) instruction.push(`Only on ${days}`);
   if (med.instructions) instruction.push(String(med.instructions).trim());
   if (med.duration_note) instruction.push(String(med.duration_note).trim());
-  const lastDay = effectiveEndDate(med);
-  if (lastDay && !med.end_date) instruction.push(`Last day ${lastDay.slice(5, 7)}/${lastDay.slice(8, 10)}/${lastDay.slice(0, 4)}`);
+  const confirm = durationNeedsConfirm(med);
+  if (confirm) instruction.push(confirm.toUpperCase().slice(0, 1) + confirm.slice(1));
   if (med.sliding_scale_meals) instruction.push(`Scale with meals: ${String(med.sliding_scale_meals).trim()}`);
   if (med.sliding_scale_bedtime) instruction.push(`Scale at bedtime: ${String(med.sliding_scale_bedtime).trim()}`);
   if (med.needs_clarification === true) instruction.push("CALL PRESCRIBER / PHARMACY BEFORE GIVING" + (med.clarification_note ? `: ${String(med.clarification_note).trim()}` : ""));
@@ -129,15 +129,12 @@ export function weekSheets(year, month, { fromIso = "" } = {}) {
 }
 
 
-/** The last day a medication is given: its end date, else (when the note starts with "N days" and there is a start date) N calendar
- *  days counting the start date as day 1. Null = no end. The sheet prints the derived end in the instruction so a person can see it. */
-export function effectiveEndDate(med) {
-  const end = typeof med.end_date === "string" ? med.end_date.slice(0, 10) : "";
-  if (end) return end;
-  const start = typeof med.start_date === "string" ? med.start_date.slice(0, 10) : "";
-  const m = String(med.duration_note || "").trim().match(/^(\d{1,3})\s*days?\b/i);
-  if (!start || !m || Number(m[1]) < 1) return null;
-  return addDaysIso(start, Number(m[1]) - 1);
+/** A duration written only as free text ("21 days, refill by primary doctor") while no end date was entered. The software cannot tell a
+ *  21-day course from a 21-day supply of a medication that continues, so it never stops or shades anything: it only asks a person. */
+export function durationNeedsConfirm(med) {
+  if (med?.end_date) return null;
+  const m = String(med?.duration_note || "").match(/\b(\d{1,3})\s*days?\b/i);
+  return m ? `${m[1]} days noted, no end date: confirm with prescriber or pharmacy` : null;
 }
 
 /** Which of a sheet's dates a medication is NOT given on: outside the sheet, before its start / after its end date, or a weekday
@@ -146,7 +143,7 @@ export function greyedDates(med, dates) {
   const out = new Set();
   const allowed = Array.isArray(med.days_of_week) && med.days_of_week.length > 0 && med.days_of_week.length < 7 ? new Set(med.days_of_week.map(Number)) : null;
   const start = typeof med.start_date === "string" ? med.start_date.slice(0, 10) : "";
-  const end = effectiveEndDate(med) || "";
+  const end = typeof med.end_date === "string" ? med.end_date.slice(0, 10) : "";
   dates.forEach((d) => {
     if (d.outside) out.add(d.iso);
     else if (start && d.iso < start) out.add(d.iso);

@@ -1,6 +1,7 @@
 import React from "react";
 import { AlertTriangle } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
+import { durationNeedsConfirm } from "@/lib/marPrintRules";
 import { supplyAlerts } from "@/lib/marSupply";
 import { prescriptionNumberFlags } from "@/lib/medMatch";
 
@@ -11,6 +12,7 @@ export default function MarChecksCard({ medications }) {
   const nameOf = (id) => (meds.find((m) => m.id === id)?.medication_name) || "Medication";
   const items = [
     ...meds.filter((m) => m.needs_clarification === true).map((m) => `${m.medication_name}: needs a call to the prescriber or pharmacy${m.clarification_note ? ` (${m.clarification_note})` : ""}.`),
+    ...meds.filter((m) => durationNeedsConfirm(m)).map((m) => `${m.medication_name}: ${durationNeedsConfirm(m)}.`),
     ...supplyAlerts(meds, todayLA()).map((a) => a.text),
     ...prescriptionNumberFlags(meds.filter((m) => m.prescription_number || m.date_filled)).map((f) => (f.kind === "missing_number" ? `${nameOf(f.medication_id)}: ${f.note}` : `${f.note} (Rx ${f.prescription_number}).`)),
   ];
