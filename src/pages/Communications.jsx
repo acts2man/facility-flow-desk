@@ -1,6 +1,6 @@
 import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -268,6 +268,7 @@ export default function Communications({ chatOnly = false } = {}) {
   // Deep-link handler: /communications?thread={threadId} auto-selects that
   // thread and switches the active inbox to wherever it lives.
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const deepLinkThreadId = searchParams.get("thread");
 
   // Tab deep-link: ?tab=contacts (or other keys) sets the active inbox/view on mount
@@ -302,6 +303,13 @@ export default function Communications({ chatOnly = false } = {}) {
   useEffect(() => {
     if (deepLinkFetched) setPinnedThread(deepLinkFetched);
   }, [deepLinkFetched]);
+  // Internal Chat lives on its own page ("Chat" in the left menu). An old link to a chat thread on /communications moves there.
+  useEffect(() => {
+    if (chatOnly || !deepLinkFetched) return;
+    if (deepLinkFetched.source_channel === "internal" || deepLinkFetched.department_key === "internal" || deepLinkFetched.inbox_type === "internal") {
+      navigate(`/team-chat?thread=${encodeURIComponent(deepLinkFetched.id)}`, { replace: true });
+    }
+  }, [chatOnly, deepLinkFetched, navigate]);
 
   // Supervisors fetch all threads. Scoped users fetch only their personal + department threads.
   const { data: personalThreads = [], isLoading: loadingPersonal } = useQuery({

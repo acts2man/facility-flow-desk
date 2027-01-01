@@ -58,8 +58,8 @@ export const ALL_NAV_ITEMS = [
   // Team Hub / Help & Support); visible to every authenticated role via the
   // universal /tasks grant in permissions.canAccess (no role gating in v1).
   { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
-  // Chat — Internal Chat only (no email). Shown ONLY to the Administrator Overseer, who has no Communications group; every other
-  // seat opens chat inside Communications (navHardGate below decides it in both directions).
+  // Chat — Internal Chat only (no email). This top-level copy is shown ONLY to the Administrator Overseer, who has no Communications
+  // group; every other seat has "Chat" in the Communications group, directly under Emails (buildNavGroups keeps exactly one copy).
   { group: null, label: "Chat", path: "/team-chat", icon: MessageSquare, chatBadge: true },
   // Links — role-gated directory of outside documents (Google Sheets etc).
   // Ungrouped (top-level, like Dashboard / Team Hub / Help & Support / Tasks);
@@ -297,6 +297,7 @@ export const ALL_NAV_ITEMS = [
   // (/finance-collections?tab=performance); route /collector-performance kept alive.
 
   { group: "Communications", label: "Emails",         path: "/communications?tab=conversations", icon: MessageSquare, emailsBadge: true },
+  { group: "Communications", label: "Chat",           path: "/team-chat",                        icon: MessageSquare, chatBadge: true },
   { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",     path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -362,6 +363,7 @@ export const SECURITY_NAV_ITEMS = [
 
 export const IT_COMMUNICATIONS_NAV_ITEMS = [
   { group: "Communications", label: "Emails",          path: "/communications?tab=conversations", icon: MessageSquare, emailsBadge: true },
+  { group: "Communications", label: "Chat",            path: "/team-chat",                        icon: MessageSquare, chatBadge: true },
   { group: "Communications", label: "Contacts",        path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",      path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -477,8 +479,8 @@ function itemHasTabAccess(item, tabAccess) {
 export function navHardGate(path, functionalRole, platformRole, additionalRoles = []) {
   // Match the hard route restriction, regardless of group or tab grants.
   if (path === "/ai-developer") return platformRole === "admin";
-  // Chat-only page: the overseer's way into Internal Chat. Everyone else has Communications.
-  if (path === "/team-chat") return functionalRole === "home_overseer";
+  // Chat-only page: the overseer always has it; every other seat follows the normal Communications group rules.
+  if (path === "/team-chat" && functionalRole === "home_overseer") return true;
   // Administrative Personnel is decided ENTIRELY by the platform role, exactly
   // as the route gate decides it. Returning early in both directions matters:
   // it stops a tab_access token from lighting an item whose records hold SSN,
@@ -552,6 +554,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Chat has two entries: a top-level one (Administrator Overseer only) and one in Communications under Emails (everyone else).
+    if (item.path === "/team-chat" && (item.group === null) !== (functionalRole === "home_overseer")) return false;
     // Hard, per-page rules (decided in navHardGate, shared with the global search).
     const hard = navHardGate(item.path, functionalRole, platformRole, additionalRoles);
     if (hard !== undefined) return hard;

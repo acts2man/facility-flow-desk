@@ -19,10 +19,31 @@ describe("overseer Internal Chat (chat only)", () => {
     expect(paths.some((p) => p.startsWith("/communications"))).toBe(false);
   });
 
-  it("does not add a second chat item for other seats", () => {
+  it("other seats get Chat once, in Communications, directly under Emails", () => {
     for (const role of ["executive_director", "app_manager", "accounting_manager", "home_director", "placement_agent"]) {
-      expect(flat(buildNavGroups(role, "user", [], []))).not.toContain("/team-chat");
+      // Emails itself needs the Communications group for seats that are not full-nav, so Chat follows the same grant.
+      const groups = buildNavGroups(role, "user", [], ["Communications"]);
+      expect(flat(groups).filter(p => p === "/team-chat")).toHaveLength(1);
+      const comm = groups.find(g => g.label === "Communications");
+      const paths = comm.items.map(i => i.path);
+      expect(paths[paths.indexOf("/communications?tab=conversations") + 1]).toBe("/team-chat");
+      expect(groups.find(g => g.label === null)?.items.some(i => i.path === "/team-chat") ?? false).toBe(false);
     }
+  });
+
+  it("the overseer keeps one top-level Chat item and no Communications group", () => {
+    const groups = buildNavGroups("home_overseer", "user", [], []);
+    expect(flat(groups).filter(p => p === "/team-chat")).toHaveLength(1);
+    expect(groups.find(g => g.label === "Communications")).toBeUndefined();
+  });
+
+  it("Chat is not a folder in the email list, and chat links and pushes open the Chat page", () => {
+    const rail = fs.readFileSync("src/components/communications/workspace/FolderRail.jsx", "utf8");
+    expect(rail).not.toMatch(/label="Internal Chat"/);
+    const comm = fs.readFileSync("src/pages/Communications.jsx", "utf8");
+    expect(comm).toMatch(/navigate\(`\/team-chat\?thread=/);
+    const rules = fs.readFileSync("supabase/functions/calendar-push/rules.ts", "utf8");
+    expect(rules).toMatch(/url: "\/team-chat", tag: `chat-/);
   });
 
   it("chat-only Communications loads no email lists and filters to chats", () => {
