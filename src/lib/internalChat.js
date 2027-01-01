@@ -64,7 +64,8 @@ export function getInternalCounterpartName(thread, viewer) {
 /**
  * Resolves a sender name for an individual message.
  * Prefers `msg.from_name` (set at write time). Falls back to a thread
- * participant lookup keyed by `from_email`. Last resort: the email itself.
+ * participant lookup keyed by `from_email`. Last resort: "Unknown" (never
+ * the email address; owner rule 2027-01-01).
  *
  * Critically: if `msg.from_name` is missing/empty, we MUST NOT fall back
  * to `thread.subject` or any thread-level recipient field — that would
@@ -89,5 +90,5 @@ export function getMessageSenderName(msg, thread, viewer) {
   const idx = ids.findIndex(id => (id || "").toLowerCase() === senderEmail);
   if (idx >= 0 && names[idx]) return names[idx];
 
-  return msg.from_email;
+  return "Unknown";
 }

@@ -278,6 +278,7 @@ export default function DockedAssistant() {
         type="button"
         onClick={open}
         aria-label="Open help assistant"
+        data-ask-ai-tab=""
         className="fixed right-0 top-1/2 -translate-y-1/2 z-[60] flex flex-col items-center gap-1.5 rounded-l-lg bg-primary text-primary-foreground px-2 py-3 shadow-lg hover:opacity-95"
       >
         {question ? (

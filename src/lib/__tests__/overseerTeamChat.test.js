@@ -54,7 +54,10 @@ describe("overseer Internal Chat (chat only)", () => {
     expect(src).toMatch(/\.filter\(t => !chatOnly \|\| \(\(t\.source_channel === "internal"/);
     expect(src).toMatch(/\{!chatOnly && <div style/);
     const page = fs.readFileSync("src/pages/TeamChat.jsx", "utf8");
-    expect(page).toMatch(/<Communications chatOnly \/>/);
+    // The Chat page (2027-01-01) is its own screen: no email screen or email list is imported or read there.
+    expect(page).not.toMatch(/Communications"|GHLInboxPanel|FolderRail|EmailCompose/);
+    expect(page).toMatch(/isInternalParticipant/);
+    for (const f of fs.readdirSync("src/components/chat")) expect(fs.readFileSync(`src/components/chat/${f}`, "utf8")).not.toMatch(/GHLInboxPanel|FolderRail|department_key: "(?!internal)/);
   });
 
   it("a new chat or group opens straight away, on a phone too (message box shows)", () => {

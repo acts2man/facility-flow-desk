@@ -8,6 +8,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { makeUserVisibility } from "@/lib/userVisibility";
+import { openDirectChat, personName } from "@/lib/chatTeams";
 
 export default function NewDirectMessageModal({ open, onClose, onThreadCreated, themeClass = "" }) {
   const { user } = useAuth();
@@ -52,20 +53,17 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
   const filtered = useMemo(() => {
     if (!search.trim()) return visibleUsers;
     const q = search.toLowerCase();
-    return visibleUsers.filter(u =>
-      `${u.first_name || ""} ${u.last_name || ""}`.toLowerCase().includes(q) ||
-      u.email?.toLowerCase().includes(q)
-    );
+    return visibleUsers.filter(u => personName(u).toLowerCase().includes(q));
   }, [visibleUsers, search]);
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const myName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email;
+      const myName = personName(user);
       const myId = user?.id;
 
       if (isGroup) {
         if (groupMembers.length < 1) throw new Error("Select at least one other member");
-        const memberNames = groupMembers.map(m => `${m.first_name || ""} ${m.last_name || ""}`.trim() || m.email);
+        const memberNames = groupMembers.map(personName);
         const memberIds = groupMembers.map(m => m.id);
         const allIds = [myId, ...memberIds];
         const allNames = [myName, ...memberNames];
@@ -83,40 +81,7 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
         return thread;
       } else {
         if (!selectedUser) throw new Error("Select a user");
-        const otherName = `${selectedUser.first_name || ""} ${selectedUser.last_name || ""}`.trim() || selectedUser.email;
-
-        // Check if DM thread already exists between these two users.
-        // Either side may have created the original thread, so we can't filter
-        // by `assigned_to: myId` — that would only catch DMs I created and
-        // produce duplicates whenever the other user opened the conversation.
-        const allInternal = await base44.entities.CommunicationThread.filter({
-          inbox_type: "internal",
-          department_key: "internal",
-        });
-        const existingDM = allInternal.find(t => {
-          try {
-            const p = JSON.parse(t.notes || "{}");
-            if (p.is_group) return false;
-            const ids = p.participant_ids || [];
-            return ids.includes(myId) && ids.includes(selectedUser.id);
-          } catch { return false; }
-        });
-        if (existingDM) return existingDM;
-
-        const thread = await base44.entities.CommunicationThread.create({
-          inbox_type: "internal",
-          department_key: "internal",
-          source_channel: "internal",
-          subject: otherName,
-          status: "open",
-          assigned_to: myId,
-          notes: JSON.stringify({
-            participant_ids: [myId, selectedUser.id],
-            participant_names: [myName, otherName],
-            is_group: false,
-          }),
-        });
-        return thread;
+        return openDirectChat(user, selectedUser);
       }
     },
     onSuccess: (thread) => {
@@ -135,9 +100,9 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className={`${themeClass} max-w-md`}>
+      <DialogContent className={`${themeClass} max-w-md text-foreground`} aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>New Direct Message</DialogTitle>
+          <DialogTitle>New chat</DialogTitle>
         </DialogHeader>
 
         {/* Group toggle */}
@@ -206,7 +171,7 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
           ) : filtered.length === 0 ? (
             <p style={{ textAlign: "center", padding: "1.5rem", fontSize: "0.8125rem", color: "hsl(var(--muted-foreground))" }}>No users found</p>
           ) : filtered.map(u => {
-            const name = `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email;
+            const name = personName(u);
             const isSelected = isGroup
               ? groupMembers.some(m => m.id === u.id)
               : selectedUser?.id === u.id;
@@ -236,7 +201,6 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ fontSize: "0.875rem", fontWeight: "500", color: "hsl(var(--foreground))", margin: 0 }}>{name}</p>
-                  <p style={{ fontSize: "0.7rem", color: "hsl(var(--muted-foreground))", margin: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{u.email}</p>
                 </div>
                 {isSelected && (
                   <span style={{ fontSize: "0.7rem", color: "hsl(var(--primary))", fontWeight: "700" }}>✓</span>

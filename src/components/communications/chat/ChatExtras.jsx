@@ -6,8 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { chatGroupUpdate, chatSearch, chatFileUrl, parseChatNotes, CHAT_EDIT_WINDOW_NOTE } from "@/lib/chatV1";
-
-const personName = (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || u?.email || "";
+import { personName } from "@/lib/chatTeams";
 
 /** Everyone who can be chatted with (same list as New Message). */
 export function useChatPeople(enabled) {
