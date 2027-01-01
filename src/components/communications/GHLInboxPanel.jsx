@@ -40,9 +40,12 @@ const CHANNEL_ICONS = {
 // own `filtered` memo never has to handle that case — it just sets the
 // state and unmounts when the parent re-renders.
 const FILTER_TABS = ["Unread", "All", "Sent", "Drafts", "Starred"];
+// Chat-only page (/team-chat): no sent mail, drafts or starred email.
+const CHAT_FILTER_TABS = ["Unread", "All"];
 
 export default function GHLInboxPanel({
   inboxMode, setInboxMode, threads, isLoading, selectedThreadId, onSelectThread,
+  chatOnly = false,
   onOpenThreadExpanded, isSupervisor = false, inboxLabel, getThreadInboxLabel, onNewDirectMessage, onCompose,
   // Optional controlled-tab handshake — lets the workspace's FolderRail
   // Filters section drive the active tab. When unspecified the component
@@ -632,7 +635,7 @@ export default function GHLInboxPanel({
       {/* Filter tabs — segmented control */}
       <div className="px-3 pb-2.5 border-b border-border/70 shrink-0">
         <div className="flex items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
-          {FILTER_TABS.map(tab => {
+          {(chatOnly ? CHAT_FILTER_TABS : FILTER_TABS).map(tab => {
             const active = filterTab === tab;
             return (
               <button

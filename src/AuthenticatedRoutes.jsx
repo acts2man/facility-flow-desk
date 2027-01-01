@@ -172,6 +172,7 @@ import ProfitabilityReport from '@/pages/ProfitabilityReport';
 import FinanceAlerts from '@/pages/FinanceAlerts';
 import DailyOperations from '@/pages/DailyOperations';
 import Communications from '@/pages/Communications';
+import TeamChat from '@/pages/TeamChat';
 import TelnyxAudioIvrAdmin from '@/pages/TelnyxAudioIvrAdmin';
 import IvrSystemAdmin from '@/pages/IvrSystemAdmin';
 import IvrSetupWizard from '@/pages/IvrSetupWizard';
@@ -566,6 +567,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/finance-alerts" element={<FinanceAlerts />} />
         <Route path="/daily-operations" element={<DailyOperations />} />
         <Route path="/communications" element={<Communications />} />
+        <Route path="/team-chat" element={<TeamChat />} />
         <Route path="/telnyx-audio-ivr" element={<TelnyxAudioIvrAdmin />} />
         <Route path="/ivr-system" element={<IvrSystemAdmin />} />
         <Route path="/ivr-setup" element={<IvrSetupWizard />} />

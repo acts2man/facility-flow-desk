@@ -58,6 +58,9 @@ export const ALL_NAV_ITEMS = [
   // Team Hub / Help & Support); visible to every authenticated role via the
   // universal /tasks grant in permissions.canAccess (no role gating in v1).
   { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
+  // Chat — Internal Chat only (no email). Shown ONLY to the Administrator Overseer, who has no Communications group; every other
+  // seat opens chat inside Communications (navHardGate below decides it in both directions).
+  { group: null, label: "Chat", path: "/team-chat", icon: MessageSquare, chatBadge: true },
   // Links — role-gated directory of outside documents (Google Sheets etc).
   // Ungrouped (top-level, like Dashboard / Team Hub / Help & Support / Tasks);
   // visible to every authenticated role via the universal /links grant in
@@ -474,6 +477,8 @@ function itemHasTabAccess(item, tabAccess) {
 export function navHardGate(path, functionalRole, platformRole, additionalRoles = []) {
   // Match the hard route restriction, regardless of group or tab grants.
   if (path === "/ai-developer") return platformRole === "admin";
+  // Chat-only page: the overseer's way into Internal Chat. Everyone else has Communications.
+  if (path === "/team-chat") return functionalRole === "home_overseer";
   // Administrative Personnel is decided ENTIRELY by the platform role, exactly
   // as the route gate decides it. Returning early in both directions matters:
   // it stops a tab_access token from lighting an item whose records hold SSN,
