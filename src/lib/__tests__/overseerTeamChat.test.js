@@ -56,4 +56,11 @@ describe("overseer Internal Chat (chat only)", () => {
     const page = fs.readFileSync("src/pages/TeamChat.jsx", "utf8");
     expect(page).toMatch(/<Communications chatOnly \/>/);
   });
+
+  it("a new chat or group opens straight away, on a phone too (message box shows)", () => {
+    const src = fs.readFileSync("src/pages/Communications.jsx", "utf8");
+    const fn = src.slice(src.indexOf("function handleNewDMCreated"), src.indexOf("function handleSelectThread"));
+    expect(fn).toMatch(/setPinnedThread\(thread\)/);
+    expect(fn).toMatch(/setMobileView\("thread"\)/);
+  });
 });
