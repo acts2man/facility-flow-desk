@@ -3,6 +3,8 @@
 //                 calendar_push_due() says are due: the morning of an activity and one hour before it. Then it sends the
 //                 task notifications waiting in task_push_queue (crm-send-messages queues one per task email); a
 //                 problem there is reported and never touches the calendar reminders, which have already gone.
+//   * send_tasks - same cron token. Sends ONLY the waiting task / chat notifications, right away: the chat trigger calls it
+//                 (pg_net) the moment a message is saved, so a phone buzzes in seconds. send_due stays as the backup.
 //   * init      - a signed-in calendar user, the first time anyone turns notifications on: makes the signing key (kept in
 //                 Vault through push_vapid_init) and returns the public half the phone needs.
 //   * test      - a signed-in calendar user: sends a test notification to their own phones, 15 seconds later (an iPhone
@@ -113,6 +115,7 @@ Deno.serve(async (req) => {
       const keys = await loadKeys(svc, true);
       if (!keys) return json({ ok: false, reason: "no_key" }, 500);
       const vapidKeys = await webpush.importVapidKeys(keys.vapid, { extractable: false });
+      if (action === "send_tasks") return json({ ok: true, tasks: await sendTaskPushes(svc, vapidKeys) });
       const { data, error } = await svc.rpc("calendar_push_due", { p_now: new Date().toISOString(), p_limit: 200 });
       if (error) return json({ ok: false, reason: "due_failed", message: error.message }, 500);
       let sent = 0, delivered = 0, skipped = 0;
