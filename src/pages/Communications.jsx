@@ -55,13 +55,15 @@ function useViewportNarrow() {
   return narrow;
 }
 
-export default function Communications() {
+// chatOnly: the /team-chat page. Internal Chat and nothing else - no mailboxes, folders, contacts, drafts or email compose.
+// It is used for seats that may chat but must not see the shared email inboxes (the Administrator Overseer).
+export default function Communications({ chatOnly = false } = {}) {
   const { user, actualUser, functionalRole } = useAuth();
   // Suppresses the app-wide new-email alert for the thread on screen.
   const { setActiveThread } = useNewEmailNotifications();
   const qc = useQueryClient();
   const { isThreadUnread, markThreadRead } = useThreadReadState();
-  const isSupervisor = isSupervisorAccess(functionalRole, user?.role);
+  const isSupervisor = !chatOnly && isSupervisorAccess(functionalRole, user?.role);
   // Team inboxes this user may see = their own departments + any role-based
   // grants (accounting_manager / resident_services_coordinator → the four
   // non-admin inboxes; office_manager → all five incl. Admin), with Admin gated
@@ -69,14 +71,14 @@ export default function Communications() {
   // fetch, the Sent scopes and the multi-dept vs regular variant — all from the
   // one helper in threadAccess.js. Supervisors fetch everything separately, so
   // their value here is only informational.
-  const userDepartments = getAccessibleDepartments(user, functionalRole);
+  const userDepartments = chatOnly ? [] : getAccessibleDepartments(user, functionalRole);
   // Multi-department view sits between regular and supervisor — same sidebar
   // shape as supervisor but limited to the user's own assigned departments
   // and with no individual-inboxes section.
   const isMultiDept = !isSupervisor && userDepartments.length > 1;
 
   // ── Regular mode state ──
-  const [inboxMode, setInboxMode] = useState("my");
+  const [inboxMode, setInboxMode] = useState(chatOnly ? "internal" : "my");
   // Active custom folder id when inboxMode === "folder" (regular variant).
   const [selectedFolderId, setSelectedFolderId] = useState(null);
   // Active LLC id when inboxMode === "llc" (regular variant). Supervisor /
@@ -271,7 +273,7 @@ export default function Communications() {
   // Tab deep-link: ?tab=contacts (or other keys) sets the active inbox/view on mount
   useEffect(() => {
     const tab = searchParams.get("tab");
-    if (!tab) return;
+    if (!tab || chatOnly) return;
     if (isSupervisor || isMultiDept) {
       setSelectedView({ type: tab });
     } else {
@@ -308,7 +310,7 @@ export default function Communications() {
       { inbox_type: "personal", assigned_to: user?.id || user?.email },
       "-last_message_at", 300
     ),
-    enabled: !!user && !isSupervisor,
+    enabled: !!user && !isSupervisor && !chatOnly,
     refetchInterval: 20000,
   });
 
@@ -359,6 +361,7 @@ export default function Communications() {
   // (covered by teamThreads) — dedup below handles any overlap regardless.
   // filterThreadsByAccess re-applies the same rule as the safety net.
   const fetchWorkforceThreads =
+    !chatOnly &&
     !!user &&
     !isSupervisor &&
     getWorkforceInboxScope(functionalRole) !== null &&
@@ -420,7 +423,9 @@ export default function Communications() {
 
   // Always run results through filterThreadsByAccess so a misconfigured query
   // can never leak threads from another department to a non-supervisor user.
-  const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole);
+  const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole)
+    // chatOnly: whatever the lists or a deep link brought in, only chats the person takes part in are ever shown.
+    .filter(t => !chatOnly || ((t.source_channel === "internal" || t.department_key === "internal") && isInternalParticipant(t, user)));
   const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingWorkforce || loadingInternal);
 
   // ── Sent tab: every sent thread in this user's scopes, however old ──
@@ -430,7 +435,7 @@ export default function Communications() {
   // pool the view filter reads from AFTER the same internal-participant and
   // filterThreadsByAccess checks, so nothing outside today's access appears.
   // allThreads itself (sidebar counts, deep links) is left unchanged.
-  const sentTabOpen = inboxFilterTab === "Sent";
+  const sentTabOpen = !chatOnly && inboxFilterTab === "Sent";
   const sentScopes = useMemo(
     () => buildSentScopes({ isSupervisor, user, userDepartments, includeWorkforce: fetchWorkforceThreads }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -469,7 +474,7 @@ export default function Communications() {
   const { data: searchRows = [], isFetching: searchFetching } = useQuery({
     queryKey: ["comm-search-server", inboxSearchQuery, searchScopeKey, searchLimit],
     queryFn: () => searchThreadsOnServer(inboxSearchQuery, { ...searchScope, limit: searchLimit }).catch(() => []),
-    enabled: !!user && inboxSearchQuery.length >= 2,
+    enabled: !!user && !chatOnly && inboxSearchQuery.length >= 2,
     staleTime: 15000,
     keepPreviousData: true,
   });
@@ -887,6 +892,7 @@ export default function Communications() {
     return (
       <>
       <NarrowLayout
+        chatOnly={chatOnly}
         onReply={() => openComposeWindow("reply")}
         onReplyAll={() => openComposeWindow("replyAll")}
         onForward={() => openComposeWindow("forward")}
@@ -1001,8 +1007,8 @@ export default function Communications() {
         overflow: "hidden",
         background: "hsl(var(--background))",
       }}>
-        {/* ── Column 1: Folder rail ── */}
-        <div style={{
+        {/* ── Column 1: Folder rail (not in chat-only mode) ── */}
+        {!chatOnly && <div style={{
           display: readingExpanded ? "none" : "flex",
           width: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
           minWidth: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
@@ -1039,9 +1045,9 @@ export default function Communications() {
             activeLlcId={activeLlcId}
             onSelectLlc={onSelectLlc}
           />
-        </div>
+        </div>}
 
-        {!collapsed.folderRail && !readingExpanded && (
+        {!chatOnly && !collapsed.folderRail && !readingExpanded && (
           <ResizeHandle
             ariaLabel="Resize folder rail"
             onMouseDown={(e) => startDrag("folderRail", e, { min: 180, max: 360 })}
@@ -1064,6 +1070,7 @@ export default function Communications() {
               background: "hsl(var(--card))",
             }}>
               <GHLInboxPanel
+              chatOnly={chatOnly}
                 onOpenThreadExpanded={(id) => { handleSelectThread(id); setReadingExpanded(true); }}
                 inboxMode={activeViewType}
                 setInboxMode={(isSupervisor || isMultiDept) ? undefined : setInboxMode}
@@ -1229,6 +1236,7 @@ function NarrowLayout({
   folders, activeFolderId, activeViewType, onSelectFolder,
   onCreateFolder, onDeleteFolder, onDropThreads,
   llcSenders = [], activeLlcId, onSelectLlc, isLlcView, activeLlcSender,
+  chatOnly = false,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   // On a phone the shell sits between the top bar and the bottom tab bar
@@ -1267,7 +1275,7 @@ function NarrowLayout({
         position: "relative",
       }}>
         {/* Folder-rail slide-over */}
-        {drawerOpen && (
+        {drawerOpen && !chatOnly && (
           <>
             <div
               onClick={() => setDrawerOpen(false)}
@@ -1331,7 +1339,7 @@ function NarrowLayout({
               <ChevronLeft style={{ width: "0.9rem", height: "0.9rem" }} />
               Back
             </button>
-          ) : (
+          ) : chatOnly ? null : (
             <button
               onClick={() => setDrawerOpen(true)}
               style={{
@@ -1356,6 +1364,7 @@ function NarrowLayout({
         ) : mobileView === "list" ? (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "hsl(var(--card))" }}>
             <GHLInboxPanel
+              chatOnly={chatOnly}
               inboxMode={isSupervisor ? selectedView.type : inboxMode}
               setInboxMode={isSupervisor ? undefined : setInboxMode}
               inboxLabel={activeViewLabel}

@@ -7,6 +7,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
 import TasksNavBadge from "@/components/TasksNavBadge";
+import ChatUnreadBadge from "@/components/communications/ChatUnreadBadge";
 import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
 import { SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
@@ -482,6 +483,7 @@ function DrawerNavItem({ item, active, onNavigate }) {
       {item.deliveryBadge ? <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} /> : null}
       {item.tasksBadge ? <TasksNavBadge /> : null}
       {item.attendanceBadge ? <AttendanceAlertsBadge /> : null}
+      {item.chatBadge ? <ChatUnreadBadge /> : null}
       <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
     </Link>
   );

@@ -241,6 +241,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <CommunicationsNavBadge />
           </span>
         )}
+        {item.chatBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <ChatUnreadBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -276,6 +281,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.attendanceBadge && <AttendanceAlertsBadge />}
       {item.achSetupBadge && <AchSetupNavBadge />}
       {item.emailsBadge && <><CommunicationsNavBadge /><ChatUnreadBadge /></>}
+      {item.chatBadge && <ChatUnreadBadge />}
     </Link>
   );
 }
@@ -512,6 +518,13 @@ function LayoutShell() {
   const closeMobile = () => setMobileOpen(false);
   const isMobile = useIsMobile();
   const { functionalRole, additionalRoles = [], user: authUser, allowedFacilityIds, actualUser, isImpersonating, tabAccess = [], isAuthReady } = useAuth();
+  // An Administrator Overseer has chat but no email inboxes: an old /communications link, a chat alert or a phone push that points
+  // there opens her chat-only page instead (same ?thread=). Nothing else on /communications opens for her.
+  useEffect(() => {
+    if (functionalRole !== "home_overseer" || location.pathname.replace(/\/+$/, "") !== "/communications") return;
+    const thread = new URLSearchParams(location.search).get("thread");
+    navigate(thread ? `/team-chat?thread=${encodeURIComponent(thread)}` : "/team-chat", { replace: true });
+  }, [functionalRole, location.pathname, location.search, navigate]);
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
   // Security > Policies: shown only to a login the database says can see at least one document.
   const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
