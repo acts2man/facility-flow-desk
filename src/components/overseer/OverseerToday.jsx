@@ -26,6 +26,12 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
     if (r?.ok) setData(r); else { setError(r?.error || NOT_AVAILABLE); setData({ homes: [], tasks: [] }); }
   }, [facilityId, isPractice]);
   useEffect(() => { load(); }, [load]);
+  // Reload in place (no spinner), so the Training section keeps its message after a form is taken over.
+  const refresh = async () => {
+    const r = await overseerToday(facilityArg(isPractice, facilityId));
+    if (r?.ok) setData(r);
+    setRhythmKey((k) => k + 1);
+  };
 
   if (form) {
     return <WalkthroughEntry facilityId={form.facilityId} isPractice={isPractice} careHome={form.home} onDone={() => { setForm(null); setRhythmKey((k) => k + 1); load(); }} />;
@@ -42,7 +48,7 @@ export default function OverseerToday({ facilityId = null, isPractice = false })
       {facilityId == null && !isPractice && <TodayRhythmSection refreshKey={rhythmKey} />}
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). All-homes view only; draws nothing on any failure. */}
       {facilityId == null && !isPractice && <UpcomingDutiesSection refreshKey={rhythmKey} />}
-      {facilityId == null && !isPractice && <TrainingLiveSection />}
+      {facilityId == null && !isPractice && <TrainingLiveSection onChanged={refresh} />}
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
       {orderHomes(homes).map((h) => (

@@ -35,6 +35,7 @@ import {
 } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
 import { loadStampState } from "@/lib/stampApi";
+import { draftIsStale, lastHandoffMs } from "@/lib/overseerPairApi";
 import {
   reasonNeeded, reasonComplete, initialReason, trimReason, isOverTimeRefusal, isAlreadyCheckedOut, VISIT_CHECK_TIMEOUT_MS,
 } from "@/lib/overseerOverReason";
@@ -217,6 +218,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     // The server returned a DIFFERENT walkthrough from the one this draft was saved under (and it was not cancelled): the draft's answers are
     // not this walkthrough's. Clear it rather than relabel it with the new id, or its old answer would be sent when the screen is reopened.
     if (restored?.wtId && restored.wtId !== w.id) forgetDraft();
+    // A training partner finished part of this one after this phone last saved: the phone's older answers must not go back over theirs.
+    else if (restored?.answers && !isPractice && draftIsStale(restored.savedAt, await lastHandoffMs(w.id))) forgetDraft();
     if (!draftIdRef.current) {
       draftIdRef.current = walkthroughDraftId({ userId, facilityId, isPractice, weekStart: weekStartOf(date) });
     }
