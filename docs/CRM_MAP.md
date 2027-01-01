@@ -1346,7 +1346,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   same name at `secure.sacseniorcarecrm.com` with Reply-To there, and our own inboxes on To / CC / BCC are swapped for their secure
   address. **It fails closed:** no key (`PAUBOX_API_KEY` function secret), a company inbox (no secure address yet), a file outside our storage or
   over 20 MB in total, or a refusal from Paubox means the email is not sent; it never falls back to Resend. The saved message
-  carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. Free plan: 100 a day and
+  carries `paubox:<tracking id>` in `resend_email_id`. Drafts keep the tick in `communication_draft.is_protected`. An open email that used a secure address shows a **Protected** badge beside its time. Free plan: 100 a day and
   1,000 a month, every recipient counted. Only mail sent through `crm-send-messages` is covered: invoices, MasterCare packets and the
   other functions that call Resend themselves are not. Receiving: Paubox posts each email
   for a secure address to `paubox-inbound` (signature checked with `PAUBOX_WEBHOOK_SECRET`), which files it in the inbox of the same
