@@ -1,7 +1,7 @@
 // SignWell provider rules (no network). Made-up people only.
 import { describe, it, expect } from "vitest";
 import { addSigningTags } from "../../../supabase/functions/_shared/pandadocFieldTags.ts";
-import { buildSignwellBody, chooseProvider, hideTagText, isLive, mapSignwellStatus, signwellFormat, signerNumbers } from "../../../supabase/functions/_shared/signwellSend.ts";
+import { buildSignwellBody, baaSigned, chooseProvider, hideTagText, providerForOwner, isLive, mapSignwellStatus, signwellFormat, signerNumbers } from "../../../supabase/functions/_shared/signwellSend.ts";
 import { LIC_604 } from "./fixtures/admissionForms.js";
 
 const people = [
@@ -44,5 +44,13 @@ describe("signwell", () => {
     expect(chooseProvider(" SignWell ")).toBe("signwell");
     expect(isLive("on")).toBe(true);
     expect(isLive(undefined)).toBe(false);
+  });
+  it("sends only the made-up test record to SignWell until the agreement is signed", () => {
+    expect(providerForOwner("signwell", undefined, "Smith")).toBe("pandadoc");
+    expect(providerForOwner("signwell", "off", "Smith")).toBe("pandadoc");
+    expect(providerForOwner(undefined, undefined, "SignWellTest")).toBe("signwell");
+    expect(providerForOwner("signwell", "on", "Smith")).toBe("signwell");
+    expect(providerForOwner(undefined, "on", "Smith")).toBe("pandadoc");
+    expect(baaSigned(" ON ")).toBe(true);
   });
 });

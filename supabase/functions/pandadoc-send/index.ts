@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { buildSignwellBody, chooseProvider, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { baaSigned, buildSignwellBody, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -157,7 +157,10 @@ Deno.serve(async (req) => {
     if (!cleaned.ok) return json({ success: false, error: cleaned.error });
     const unused = cleaned.recipients.filter((r) => !present.includes(r.role));
     if (unused.length) return json({ success: false, error: `This form has no signing spot for the ${unused[0].role.replace("_", " ")}.` });
-    const provider = chooseProvider(Deno.env.get("ESIGN_PROVIDER"));
+    // SignWell only for the made-up test record until the agreement is signed (SIGNWELL_BAA_SIGNED=on); everything else stays on PandaDoc.
+    const ownerTable = source === "resident" ? "resident" : "lead";
+    const ownerRow = await supa.from(ownerTable).select("last_name").eq("id", String(row[source === "resident" ? "resident_id" : "lead_id"] ?? "")).maybeSingle();
+    const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
     const key = Deno.env.get(provider === "signwell" ? "SIGNWELL_API_KEY" : "PANDADOC_API_KEY");
     if (!key) return json({ success: false, error: provider === "signwell" ? "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." : "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
 
@@ -177,7 +180,7 @@ Deno.serve(async (req) => {
     if (provider === "signwell") {
       // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.
       const body = buildSignwellBody(docName, `${docId}.docx`, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")), cleaned.recipients,
-        { testMode: !isLive(Deno.env.get("SIGNWELL_LIVE")), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId } });
+        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId } });
       const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
       const swId = String(made.body.id);
