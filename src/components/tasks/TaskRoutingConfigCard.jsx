@@ -189,10 +189,7 @@ export default function TaskRoutingConfigCard() {
                       <SelectContent>
                         {options.map((u) => (
                           <SelectItem key={u.id} value={u.id}>
-                            <div className="flex flex-col">
-                              <span>{displayName(u)}</span>
-                              <span className="text-xs text-muted-foreground">{u.email}</span>
-                            </div>
+                            <span>{displayName(u)}</span>
                           </SelectItem>
                         ))}
                       </SelectContent>

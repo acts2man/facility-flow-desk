@@ -584,7 +584,6 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
                       >
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <p style={{ margin: 0, fontWeight: "500", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</p>
-                          <p style={{ margin: 0, fontSize: "0.625rem", color: "hsl(var(--muted-foreground))", overflow: "hidden", textOverflow: "ellipsis" }}>{u.email}</p>
                         </div>
                       </button>
                     );
