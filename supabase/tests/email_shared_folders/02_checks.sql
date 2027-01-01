@@ -1,0 +1,60 @@
+\set ON_ERROR_STOP off
+create or replace function pg_temp.chk(name text, ok boolean) returns void language plpgsql as $$ begin raise notice '% %', case when ok then 'PASS' else 'FAIL' end, name; end $$;
+set app.uid = '11111111-1111-1111-1111-111111111111';
+set app.dept = 'billing';
+set role authenticated;
+select pg_temp.chk('dept ok for own inbox', public.shared_folder_dept_ok('billing'));
+select pg_temp.chk('dept refused for other inbox', not public.shared_folder_dept_ok('placement'));
+create temp table ctx as select public.shared_folder_create('billing','MasterCare') as f;
+select pg_temp.chk('folder created', (select f from ctx) is not null);
+select pg_temp.chk('same name returns same id', public.shared_folder_create('billing','mastercare ') = (select f from ctx));
+create temp table sub as select public.shared_folder_create('billing','Invoices',(select f from ctx)) as f;
+create temp table sub2 as select public.shared_folder_create('billing','L3',(select f from sub)) as f;
+do $$ begin perform public.shared_folder_create('billing','L4',(select f from sub2)); raise notice 'FAIL depth 4 allowed'; exception when others then raise notice 'PASS depth 4 refused'; end $$;
+do $$ begin perform public.shared_folder_create('placement','X'); raise notice 'FAIL other dept create'; exception when others then raise notice 'PASS other dept create refused'; end $$;
+select pg_temp.chk('folders visible by select', (select count(*) from public.communication_shared_folder)=3);
+do $$ begin insert into public.communication_shared_folder(department_key,name) values ('billing','direct'); raise notice 'FAIL direct insert'; exception when others then raise notice 'PASS direct insert refused'; end $$;
+select pg_temp.chk('preview domain counts 2 (exact + subdomain)', public.shared_rule_preview((select f from ctx),'from_domain','@MasterCarePlan.com')=2);
+select pg_temp.chk('preview email', public.shared_rule_preview((select f from ctx),'from_email','jane@mastercareplan.com')=1);
+select pg_temp.chk('preview subject', public.shared_rule_preview((select f from ctx),'subject_contains','INVOICE')=1);
+do $$ begin perform public.shared_rule_preview((select f from ctx),'from_domain','bad'); raise notice 'FAIL bad domain'; exception when others then raise notice 'PASS bad domain refused'; end $$;
+create temp table r as select public.shared_rule_create((select f from ctx),'from_domain','mastercareplan.com',true) as j;
+select pg_temp.chk('rule moved 2 existing', ((select j from r)->>'moved')::int=2);
+select pg_temp.chk('2 filed by rule', (select count(*) from public.communication_shared_thread_folder where source='rule')=2);
+select pg_temp.chk('placement thread untouched', not exists (select 1 from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000b1'));
+-- move by hand (bulk) to subfolder, then remove
+select pg_temp.chk('bulk move to shared folder', public.bulk_set_thread_folder(array['00000000-0000-0000-0000-0000000000a2'::uuid], (select f from sub))=1);
+select pg_temp.chk('bulk move other dept thread refused', public.bulk_set_thread_folder(array['00000000-0000-0000-0000-0000000000b1'::uuid], (select f from sub))=0);
+select pg_temp.chk('bulk null unfiles', public.bulk_set_thread_folder(array['00000000-0000-0000-0000-0000000000a2'::uuid], null)=1);
+-- new mail trigger (as table owner, insert happens via service)
+reset role;
+insert into public.communication_thread (id, inbox_type, department_key, subject) values ('00000000-0000-0000-0000-0000000000c1','team','billing','New one');
+insert into public.communication_message (thread_id, from_email, direction, subject) values ('00000000-0000-0000-0000-0000000000c1','Ann <ann@mastercareplan.com>','inbound','New one');
+select pg_temp.chk('first inbound auto-filed', exists(select 1 from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000c1' and source='rule'));
+delete from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000c1';
+insert into public.communication_message (thread_id, from_email, direction, subject) values ('00000000-0000-0000-0000-0000000000c1','ann@mastercareplan.com','inbound','Reply');
+select pg_temp.chk('later message does not re-file', not exists(select 1 from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000c1'));
+insert into public.communication_thread (id, inbox_type, department_key, subject) values ('00000000-0000-0000-0000-0000000000c2','team','billing','Out');
+insert into public.communication_message (thread_id, from_email, direction, subject) values ('00000000-0000-0000-0000-0000000000c2','me@mastercareplan.com','outbound','Out');
+select pg_temp.chk('outbound not filed', not exists(select 1 from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000c2'));
+-- disabled rule
+set app.uid = '11111111-1111-1111-1111-111111111111'; set app.dept='billing'; set role authenticated;
+select public.shared_rule_set_enabled((select id from public.communication_folder_rule limit 1), false);
+reset role;
+insert into public.communication_thread (id, inbox_type, department_key, subject) values ('00000000-0000-0000-0000-0000000000c3','team','billing','Off');
+insert into public.communication_message (thread_id, from_email, direction, subject) values ('00000000-0000-0000-0000-0000000000c3','q@mastercareplan.com','inbound','Off');
+select pg_temp.chk('disabled rule does not file', not exists(select 1 from public.communication_shared_thread_folder where thread_id='00000000-0000-0000-0000-0000000000c3'));
+-- other dept cannot see folders / delete
+set app.dept='placement'; set role authenticated;
+select pg_temp.chk('other dept sees no folders', (select count(*) from public.communication_shared_folder)=0);
+select pg_temp.chk('other dept sees no rules', (select count(*) from public.communication_folder_rule)=0);
+do $$ begin perform public.shared_folder_delete((select id from public.communication_shared_folder limit 1)); raise notice 'FAIL other dept delete'; exception when others then raise notice 'PASS other dept delete refused'; end $$;
+reset role; set app.dept='billing'; set role authenticated;
+select pg_temp.chk('delete cascades, returns count', public.shared_folder_delete((select f from ctx))>=2);
+select pg_temp.chk('threads remain after folder delete', (select count(*) from public.communication_thread where department_key='billing')=6);
+select pg_temp.chk('filings gone', (select count(*) from public.communication_shared_thread_folder)=0);
+select pg_temp.chk('rules gone', (select count(*) from public.communication_folder_rule)=0);
+reset role;
+select pg_temp.chk('anon cannot execute', not has_function_privilege('anon','public.shared_rule_create(uuid,text,text,boolean)','execute'));
+select pg_temp.chk('anon no table grant', not has_table_privilege('anon','public.communication_shared_folder','select'));
+select pg_temp.chk('authenticated no insert', not has_table_privilege('authenticated','public.communication_shared_folder','insert'));
