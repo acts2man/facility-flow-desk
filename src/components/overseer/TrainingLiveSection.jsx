@@ -2,10 +2,12 @@
 // walkthrough as a READ-ONLY live view. It only reads (walkthrough_training_view); it never starts, saves, stamps or submits anything.
 // Answers autosave to the database while the trainee works, so one small read every 15 seconds is enough. Polling runs only while the
 // view is open AND the browser tab is visible. Draws nothing when there is no active training pair or any call fails.
+// A pair that SHARES WORK (overseer_cover.shared_work) also lets the other half watch back, and lists unfinished forms either can finish.
 import React, { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { signedPhotoUrl } from "@/lib/overseerLeadershipWalkthroughApi";
 import { todayLA } from "@/lib/dateLA";
+import PairFormsList from "./PairFormsList";
 
 export const TRAINING_POLL_MS = 15000;
 const STATUS_LABEL = { met: "Met", needs_attention: "Needs attention", not_met: "Not met", na: "N/A" };
@@ -60,7 +62,8 @@ function LiveView({ ownerId, name }) {
   );
 }
 
-export default function TrainingLiveSection() {
+export default function TrainingLiveSection({ onChanged }) {
+  const [shared, setShared] = useState(null); // my user id while a shared pair is on
   const [pairs, setPairs] = useState([]);
   const [open, setOpen] = useState(null);
   useEffect(() => {
@@ -69,10 +72,13 @@ export default function TrainingLiveSection() {
         const { data: me } = await supabase.auth.getUser();
         const uid = me?.user?.id;
         if (!uid) return;
-        const { data: rows, error } = await supabase.from("overseer_cover").select("covered_user_id,ends_on")
-          .eq("training", true).eq("covering_user_id", uid).is("cancelled_at", null).gte("ends_on", todayLA());
+        const { data: rows, error } = await supabase.from("overseer_cover").select("*")
+          .eq("training", true).is("cancelled_at", null).lte("starts_on", todayLA()).gte("ends_on", todayLA());
         if (error || !rows?.length) return;
-        const ids = [...new Set(rows.map((r) => r.covered_user_id))];
+        const mine = rows.filter((r) => r.covering_user_id === uid || (r.shared_work && r.covered_user_id === uid));
+        if (mine.some((r) => r.shared_work)) setShared(uid);
+        const ids = [...new Set(mine.map((r) => (r.covering_user_id === uid ? r.covered_user_id : r.covering_user_id)))];
+        if (!ids.length) return;
         const { data: ps } = await supabase.from("user_profile").select("id,first_name,last_name,email").in("id", ids);
         setPairs(ids.map((id) => { const p = (ps || []).find((x) => x.id === id); return { id, name: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || p?.email || "Trainee" }; }));
       } catch { /* draws nothing */ }
@@ -90,6 +96,7 @@ export default function TrainingLiveSection() {
           {open === p.id && <LiveView ownerId={p.id} name={p.name} />}
         </div>
       ))}
+      {shared && <PairFormsList userId={shared} onChanged={onChanged} />}
     </section>
   );
 }

@@ -1,0 +1,107 @@
+Run 2027-01-01 on a throwaway PostgreSQL 16 (bash proof.sh). Reduced tables, the repository's real function bodies. Not run on live.
+85 functions
+--- before the change
+PASS before: trainee cannot finish the trainer's walkthrough task
+PASS before: trainer cannot see the trainee's task
+PASS before: trainer cannot read the trainee's walkthrough
+--- after the change
+PASS the switch is on for the one window
+PASS applying twice gives the trainer one reverse row
+PASS the other cover window is untouched
+PASS no reverse row for the covered overseer
+PASS trainee still cannot move the due date (walkthrough task)
+PASS trainee cannot hand the task to herself
+PASS trainee cannot move a plain task's due date
+PASS trainee cannot hand off a plain task
+PASS trainee cannot cancel it
+PASS trainee finishes the trainer's task
+PASS trainee finishes the trainer's MAR task
+PASS trainee finishes the trainer's plain task
+PASS trainer finishes the trainee's task
+PASS trainer finishes the trainee's MAR task
+PASS a trainer task at a home outside the pair is refused
+PASS the trainer's other cover pair works as before (refused)
+PASS a stranger sees nothing
+PASS a repair still needs proof photos
+PASS trainee adds proof to the trainer's repair
+PASS trainee submits it
+PASS the record names the trainee, not the trainer
+PASS trainer adds proof to the trainee's repair
+PASS trainer submits it
+PASS stranger cannot read the proof
+PASS trainee starts home 9
+PASS trainee answers
+PASS trainer watches it
+PASS trainee watches the trainer
+PASS stranger cannot watch
+PASS trainer does not see the covered overseer that way
+PASS trainer cannot save while it is the trainee's
+PASS trainer sees it in the list
+PASS the trainee's own list does not show her own
+PASS stranger's list is empty
+PASS caregiver refused
+PASS anon refused (list)
+PASS anon refused (take over)
+PASS stranger cannot take it
+PASS wrong kind refused
+PASS trainer opens the page by accident (empty draft)
+PASS trainer takes it over
+PASS the empty draft was set aside, one walkthrough left
+PASS the handoff kept who answered what
+PASS trainee's late save is refused, nothing overwritten
+PASS trainer adds her answer
+PASS both answers are there
+PASS trainee cannot start a second one
+PASS last handoff: owner sees it
+PASS last handoff: the other does not
+PASS trainee takes it back
+PASS pressing it again is harmless
+PASS trainee submits the shared walkthrough
+PASS a finished one cannot be taken
+PASS trainee starts home 12
+PASS trainer starts home 12 too
+PASS trainer's own started walkthrough blocks the take-over
+PASS trainer starts the covered home 7
+PASS trainee cannot take a form at home 7
+PASS the trainee already watched the trainer at every home; that has not changed
+PASS last week's walkthrough cannot be taken
+PASS a practice walkthrough cannot be taken
+PASS trainer starts a MAR check
+PASS trainee takes it over
+PASS trainer cannot save it any more
+PASS trainee can
+PASS trainer cannot start a second
+PASS the trainer's answer is still there
+PASS trainee starts a scorecard
+PASS trainee rates
+PASS trainer takes it over
+PASS trainer rates the rest
+PASS trainee's save is refused
+PASS both ratings are there
+PASS duty homes: trainee has none
+PASS duty homes: trainer has her four
+PASS handoff record: no reading
+PASS handoff record: no writing
+PASS trainer cannot turn it off
+PASS anon cannot
+PASS a vacation cover can never share
+PASS dry run
+PASS dry run changed nothing
+PASS an executive turns it off
+PASS off: trainee refused again
+PASS off: trainer no longer sees the trainee's task
+PASS off: nothing to take over
+PASS off: the trainee still has her own walkthrough
+PASS on again
+PASS on: works again
+PASS window over: trainee refused
+PASS window over: no take-over
+PASS window over: trainee cannot take it
+PASS an executive ends the window
+PASS ended: both task rows ended
+PASS ended: trainee has nothing left
+PASS the other cover window never moved
+PASS ended: a new walkthrough cannot be taken
+PASS ended: nobody can share an ended window again
+PASS rollback puts every function back as it was
+pass: 102  fail: 0

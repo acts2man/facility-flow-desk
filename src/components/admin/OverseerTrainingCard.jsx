@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { todayLA } from "@/lib/dateLA";
+import { setSharedWork } from "@/lib/overseerPairApi";
 
 // Training pair = the existing overseer cover (docs/OVERSEER_COVER.md) with training wording.
 // The trainee covers the trainer's homes, so both see the same homes, residents, schedule and Today list.
@@ -77,6 +78,14 @@ export default function OverseerTrainingCard({ users, assignments }) {
     qc.invalidateQueries({ queryKey: ["overseer-cover-windows"] });
   };
 
+  const share = async (w) => {
+    setBusy(true);
+    const r = await setSharedWork(w.id, !w.shared_work);
+    setBusy(false);
+    setMsg(r.ok ? (w.shared_work ? "Shared work is off for this pair." : "Shared work is on for this pair.") : r.error);
+    qc.invalidateQueries({ queryKey: ["overseer-cover-windows"] });
+  };
+
   const pick = (value, set, list, placeholder) => (
     <Select value={value} onValueChange={(v) => { set(v); setPreview(null); }}>
       <SelectTrigger className="w-56"><SelectValue placeholder={placeholder} /></SelectTrigger>
@@ -91,8 +100,9 @@ export default function OverseerTrainingCard({ users, assignments }) {
         <p className="text-muted-foreground">
           The trainer sees the trainee's homes, residents, schedule and Today list for the dates picked; the trainee's own tasks, reminders and weekly
           duties stay theirs, so nothing doubles. Tick the box if the trainee should also see the trainer's homes. Windows are NOT view only: the person
-          covering can do what an overseer can in those homes (including medication entries), but cannot open a walkthrough, MAR check or scorecard
-          the other already started. Trainees never see each other's homes. Both need an active overseer login. At most 120 days (30 for an ordinary vacation cover), ends by itself. To change the dates of a running pair, press End now and turn it on again.
+          covering can do what an overseer can in those homes, but cannot finish a walkthrough, MAR check or scorecard the other already started. Turn on
+          "Share work" below to let both people see and finish each other's tasks and unfinished forms at the homes in that pair. Reminders and
+          weekly duties still go to one person only. Trainees never see each other's homes. Both need an active overseer login. At most 120 days (30 for an ordinary vacation cover), ends by itself. To change the dates of a running pair, press End now and turn it on again.
         </p>
         <div className="flex flex-wrap gap-2 items-center">
           <span>Trainer</span>{pick(trainer, setTrainer, trainers, "Pick trainer")}
@@ -112,6 +122,9 @@ export default function OverseerTrainingCard({ users, assignments }) {
             {windows.map((w) => (
               <li key={w.id} className="flex items-center gap-2">
                 {nameOf(byId(w.covering_user_id))} also sees {nameOf(byId(w.covered_user_id))}'s homes, {w.starts_on} to {w.ends_on}
+                {w.training && "shared_work" in w && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => share(w)}>{w.shared_work ? "Stop sharing work" : "Share work"}</Button>
+                )}
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => endWindow(w.id)}>End now</Button>
               </li>
             ))}

@@ -9,6 +9,7 @@ import {
   NOTES_MAX, NOT_AVAILABLE, NO_WALKTHROUGH_NOTICE, initialAnswers, mergeAnswer, answersToArray, mergeWarnings, blockersByItem,
   answersFromServer, prefillFromServer, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
 } from "@/lib/overseerScorecardView";
+import { draftIsStale, lastHandoffMs } from "@/lib/overseerPairApi";
 import ScorecardItemRow from "./ScorecardItemRow";
 import ScoreResult from "./ScoreResult";
 
@@ -73,7 +74,12 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
       setPrefill(Object.fromEntries((rows || []).map((p) => [p.item_code, p])));
       setNoWalkthrough(none);
       setCard(st.scorecard);
-      const draft = loadDraft(storage(), scope, kind, weekStart);
+      let draft = loadDraft(storage(), scope, kind, weekStart);
+      // A training partner held this card after this phone last saved: the phone's older answers must not go back over theirs.
+      if (draft && !isPractice && st.scorecard?.status === "draft" && draftIsStale(draft.savedAt, await lastHandoffMs(st.scorecard.id))) {
+        clearDraft(storage(), scope, kind, weekStart); draft = null;
+      }
+      if (!live) return;
       serverNotes.current = held;
       notesDirty.current = !!draft?.notesDirty;
       const opening = openingNotes(draft, held);
@@ -92,7 +98,7 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
 
   const persist = useCallback((patch = {}) => {
     saveDraft(storage(), scope, kind, weekStart, {
-      answers: latest.current, notes: notesText.current, notesDirty: notesDirty.current, ...patch,
+      answers: latest.current, notes: notesText.current, notesDirty: notesDirty.current, savedAt: Date.now(), ...patch,
     });
   }, [scope, kind, weekStart]);
 

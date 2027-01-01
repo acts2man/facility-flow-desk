@@ -33,6 +33,7 @@ import { StartInterruptionPanel, InterruptedScreen } from "./InterruptionPanels"
 import { walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey, getWalkthrough, overseerToday } from "@/lib/overseerPortalApi";
 import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
 import { loadStampState } from "@/lib/stampApi";
+import { draftIsStale, lastHandoffMs } from "@/lib/overseerPairApi";
 import {
   NO_ANSWERS_MESSAGE, SAVE_BEFORE_STAMP_MS, SAVE_TIMEOUT_MESSAGE, SAVE_FAILED_MESSAGE, SAVE_RETRY_OK_MESSAGE,
   answeredCount, finishDisabledReason, raceTimeout,
@@ -320,6 +321,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     }
     // The server returned a DIFFERENT walkthrough from the one this draft was saved under: the draft's answers are not this walkthrough's.
     if (restored?.wtId && restored.wtId !== w.id) forgetDraft();
+    // A training partner finished part of this one after this phone last saved: the phone's older answers must not go back over theirs.
+    else if (restored?.answers && !isPractice && draftIsStale(restored.savedAt, await lastHandoffMs(w.id))) forgetDraft();
     if (!draftIdRef.current) {
       draftIdRef.current = walkthroughDraftId({ userId, facilityId, isPractice, weekStart: weekStartOf(date) });
     }

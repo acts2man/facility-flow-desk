@@ -80,7 +80,7 @@ function OpenToday({ access }) {
       <TodayRhythmSection refreshKey={rhythmKey} />
       {/* Duties issued before their due day (walkthrough the Friday before, scorecards the day before). Draws nothing on any failure. */}
       <UpcomingDutiesSection refreshKey={rhythmKey} />
-      <TrainingLiveSection />
+      <TrainingLiveSection onChanged={() => { setRhythmKey((k) => k + 1); load(); }} />
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
       {!error && homes.length === 0 && <p className="text-sm text-muted-foreground">No homes to show yet.</p>}
 
