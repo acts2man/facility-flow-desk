@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import EmptyState from "@/components/EmptyState";
 import StorageLink from "@/components/ui/StorageLink";
 import { getSignedUrlForPath } from "@/lib/facilityDocumentsData";
+import Lic624Button from "@/components/residents/Lic624Button";
 import { incidentsForResident, otherResidentNames, scanFilesOf } from "@/lib/incidentReports";
 
 // Incident reports about this resident (as the main resident or one of several), with a place to attach a scanned
@@ -119,6 +120,7 @@ export default function ResidentIncidentsTab({ residentId }) {
                     <Paperclip className="w-3 h-3" />{f.name || "Attached copy"}
                   </StorageLink>
                 ))}
+                <Lic624Button incident={inc} />
                 <Button size="sm" variant="outline" className="h-7" disabled={attach.isPending}
                   onClick={() => { setAttachFor(inc); setTimeout(() => fileRef.current?.click(), 0); }}>
                   {attach.isPending && attachFor?.id === inc.id ? "Attaching…" : "Attach scanned or signed copy"}

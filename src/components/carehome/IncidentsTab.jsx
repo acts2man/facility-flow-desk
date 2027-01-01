@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Checkbox } from "@/components/ui/checkbox";
 import EmptyState from "@/components/EmptyState";
 import { residentNameFor } from "@/lib/incidentReports";
+import Lic624Button from "@/components/residents/Lic624Button";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 
 const TYPES = ["AWOL (Elopement)","Hospitalization","Fall (No Injury)","Fall (With Injury)","Injury (Non-Fall)","Behavioral Outburst","Medication Error","Death","Other"];
@@ -171,9 +172,12 @@ export default function IncidentsTab({ careHome }) {
                     <Badge variant="outline" className="text-xs">{inc.incident_type}</Badge>
                     {inc.billing_paused && <Badge variant="destructive" className="text-xs">Billing Paused</Badge>}
                   </div>
-                  <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => setDialog(inc)}>
-                    <Pencil className="w-3.5 h-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Lic624Button incident={inc} />
+                    <Button size="sm" variant="ghost" className="h-7" onClick={() => setDialog(inc)}>
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </div>
                 <p className="text-sm mt-2">{inc.description}</p>
                 <div className="flex gap-4 mt-2 text-xs text-muted-foreground">
