@@ -81,6 +81,7 @@ import {
   createSplitDay,
   getShiftSubmissionEvidence,
   plannedSplitLegWindow,
+  setCellAck,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -899,6 +900,22 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
     qc.invalidateQueries({ queryKey: ["sched-timecards", rangeStart, rangeEnd] });
   };
 
+  // Attendance from a shift chip. Same write as the cell dialog's Attendance box
+  // (setCellAck), same success toast, same grid refresh. Resolves true on success
+  // so the chip menu can close its dialog; a failure toasts and resolves false.
+  const onChipAttendance = async (row, payload, message) => {
+    try {
+      await setCellAck(row.id, payload);
+      if (message) toast({ title: message });
+      refreshAssignments();
+      return true;
+    } catch (err) {
+      console.error("[Scheduling] attendance write failed:", err);
+      toast({ variant: "destructive", title: "Save failed", description: err?.message || err?.details || String(err) });
+      return false;
+    }
+  };
+
   const assignmentsById = useMemo(() => {
     const idx = {};
     assignments.forEach((r) => { idx[r.id] = r; });
@@ -1660,6 +1677,8 @@ export default function Scheduling({ readOnly: readOnlyProp = false } = {}) {
               cellIssues={cellIssues}
               loading={assignmentsQ.isLoading}
               canManage={caps.canManage}
+              isAdmin={caps.isAdmin}
+              onChipAttendance={onChipAttendance}
               todayISO={todayISO}
               focusedCell={focusedCell}
               onFocusCell={(r, c) => setFocusedCell({ r, c })}
