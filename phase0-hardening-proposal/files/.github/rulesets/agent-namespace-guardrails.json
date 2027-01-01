@@ -1,0 +1,8 @@
+{
+  "name": "agent-namespace-guardrails",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["refs/heads/agent/**"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [{ "type": "non_fast_forward" }, { "type": "deletion" }]
+}

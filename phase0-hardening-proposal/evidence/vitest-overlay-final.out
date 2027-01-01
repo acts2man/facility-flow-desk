@@ -1,0 +1,18 @@
+
+ RUN  v3.2.7 /tmp/claude-0/-home-user-facility-flow-desk/74105684-1670-57fd-94a7-3dab7d8a7858/scratchpad/overlay
+
+ ✓ src/lib/__tests__/agent/hardeningConfig.test.js (17 tests) 40ms
+ ✓ src/lib/__tests__/agent/protectedPaths.test.js (20 tests) 34ms
+ ✓ src/lib/__tests__/agent/agentConfig.test.js (15 tests) 18ms
+ ✓ src/lib/__tests__/agent/domainIndex.test.js (3 tests) 4ms
+ ✓ src/lib/__tests__/agent/repairLedger.test.js (4 tests) 6ms
+ ✓ src/lib/__tests__/agent/hookGuard.test.js (10 tests) 1176ms
+ ✓ src/lib/__tests__/agent/lintRatchet.test.js (4 tests) 4ms
+ ✓ src/lib/__tests__/agent/gateHardening.test.js (36 tests) 1155ms
+   ✓ H1: the GitHub 3,000-file listing cap no longer hides protected files > a protected file that is #3001+ is still found (git has no cap)  852ms
+
+ Test Files  8 passed (8)
+      Tests  109 passed (109)
+   Start at  05:27:45
+   Duration  1.51s (transform 222ms, setup 0ms, collect 350ms, tests 2.44s, environment 1ms, prepare 523ms)
+

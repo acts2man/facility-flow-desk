@@ -1,0 +1,19 @@
+--- a/.github/CODEOWNERS
++++ b/.github/CODEOWNERS
+@@ -1,3 +1,8 @@
++# CATCH-ALL. Every file needs the code owner's review. The `main` ruleset sets require_code_owner_review +
++# require_last_push_approval, so no PR (human or agent) merges without this owner approving the latest push.
++# Must stay the FIRST rule: the last matching pattern wins, and the specific rules below also name @acts2man.
++* @acts2man
++
+ # Protected billing logic
+ # Troy must approve all changes to these files.
+ # See BILLING_GUARDRAIL.md at repo root for context.
+@@ -128,3 +133,7 @@
+ /docs/MIGRATION_CUTOVER_PLAN.md @acts2man
+ /docs/TASK_ROUTING_AND_VERIFICATION.md @acts2man
+ /docs/TASK_ERROR_FOUND_ROUTING.md @acts2man
++
++# Agent environments, ruleset-as-code, Supabase agent-role proposals (phase 0 hardening)
++infra/** @acts2man
++.github/rulesets/** @acts2man
