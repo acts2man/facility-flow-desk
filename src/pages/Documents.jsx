@@ -32,6 +32,7 @@ import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDeposit
 import AutoPayAuthorizationGenerator from "@/components/documents/AutoPayAuthorizationGenerator";
 import RosterGenerator from "@/components/documents/RosterGenerator";
 import CalAIMInvoiceGenerator from "@/components/documents/CalAIMInvoiceGenerator";
+import Lic624Generator from "@/components/documents/Lic624Generator";
 import { openStorageFile } from "@/lib/storageUrls";
 
 const STORAGE_KEY = "saved_documents";
@@ -86,6 +87,7 @@ const documentCategories = [
 ];
 
 const documentGenerators = [
+  { id: "lic_624", group: "Licensing & Admission", name: "LIC 624 - Unusual Incident/Injury Report", icon: ClipboardList, color: "bg-red-100 text-red-800", description: "The state incident report form filled from a saved incident report (home, resident, dates and description). Check it, add what is missing, then download the PDF. Nothing is sent to licensing" },
   { id: "resident_roster", group: "Licensing & Admission", name: "LIC 9020A - Resident Roster", icon: ClipboardList, color: "bg-slate-100 text-slate-800", description: "Register of Facility Residents for one home, filled from the CRM's current residents. Print it again after every move-in or move-out" },
   { id: "cost_breakdown", group: "Letters & Rates", name: "Cost Breakdown Letter", icon: Calculator, color: "bg-blue-100 text-blue-800", description: "Generate detailed cost breakdown letters for facilities" },
   { id: "rate_justification", group: "Letters & Rates", name: "Rate Justification Letter", icon: DollarSign, color: "bg-emerald-100 text-emerald-800", description: "Generate rate justification letters with auto-populated resident and facility data" },
@@ -129,6 +131,7 @@ const typeToView = {
   autopay_card_authorization: "autopay_card_authorization_generator",
   autopay_bank_authorization: "autopay_bank_authorization_generator",
   resident_roster: "resident_roster_generator",
+  lic_624: "lic_624_generator",
   calaim_invoice: "calaim_invoice_generator",
 };
 
@@ -284,6 +287,7 @@ export default function Documents() {
       autopay_card_authorization_generator: <AutoPayAuthorizationGenerator key="card" variant="card" {...genProps} />,
       autopay_bank_authorization_generator: <AutoPayAuthorizationGenerator key="bank" variant="bank" {...genProps} />,
       resident_roster_generator: <RosterGenerator {...genProps} />,
+      lic_624_generator: <Lic624Generator {...genProps} />,
       calaim_invoice_generator: <CalAIMInvoiceGenerator {...genProps} />,
     };
     return generators[view] || null;
