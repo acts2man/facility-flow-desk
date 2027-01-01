@@ -19,6 +19,7 @@ import {
   chatMeta, chatSeenBy, chatAttachments, chatEdit, chatDelete, chatAttachFile,
   parseChatNotes, mentionQuery, mentionMatches, applyMention, seenByLine,
   CHAT_META_KEY, CHAT_FILES_KEY, CHAT_SEEN_KEY,
+  enterSends,
 } from "@/lib/chatV1";
 import { ChatFiles, ChatOwnActions, PendingFiles, MentionList, ChatGroupDialog, GroupButton, ChatSearchBox } from "@/components/communications/chat/ChatExtras";
 import { stripThemeForegroundColor } from "@/lib/emailHtmlColors";
@@ -1116,7 +1117,7 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
                 color: "hsl(var(--foreground))", boxSizing: "border-box",
               }}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && enterSends()) {
                   e.preventDefault();
                   if ((body.trim() || chatFiles.length) && !isReadOnly) sendInternalMutation.mutate();
                 }
@@ -1131,7 +1132,7 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
                   <Paperclip className="w-[0.9rem] h-[0.9rem]" />
                   <input type="file" multiple style={{ display: "none" }} onChange={e => { setChatFiles([...chatFiles, ...Array.from(e.target.files || [])].slice(0, 10)); e.target.value = ""; }} />
                 </label>
-                Enter to send · Shift+Enter for new line
+                {enterSends() ? "Enter to send · Shift+Enter for new line" : "Enter starts a new line"}
               </span>
               <button
                 onClick={() => { if (!isReadOnly) sendInternalMutation.mutate(); }}
