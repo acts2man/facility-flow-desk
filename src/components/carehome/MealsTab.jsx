@@ -2,6 +2,8 @@ import React from "react";
 import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import { useAuth } from "@/lib/AuthContext";
 import { isOverseerRole } from "@/lib/overseerAccess";
+import HomeMenuCycle from "@/components/carehome/HomeMenuCycle";
+import HomeCookScreen from "@/components/carehome/HomeCookScreen";
 
 // Meals & Diet Menus: this home's menu and diet-order documents (facility_document, entity_type 'general').
 // It used to read the retired ComplianceTask table and always showed nothing. An overseer views only:
@@ -15,6 +17,9 @@ export default function MealsTab({ careHome }) {
     return <p className="text-sm text-muted-foreground py-6 text-center">This home is not linked to a facility.</p>;
   }
   return (
+    <>
+    <HomeCookScreen facilityId={facilityId} />
+    <HomeMenuCycle />
     <FacilityDocuments
       facilityId={facilityId}
       entityType="general"
@@ -24,5 +29,6 @@ export default function MealsTab({ careHome }) {
       emptyText="No menus or diet orders uploaded for this home yet."
       readOnly={isOverseerRole(functionalRole)}
     />
+    </>
   );
 }
