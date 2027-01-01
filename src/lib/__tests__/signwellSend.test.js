@@ -66,3 +66,26 @@ describe("signwell packet", () => {
     expect(packetFileName(11, "")).toBe("12-form.docx");
   });
 });
+
+describe("signwell choices", () => {
+  const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const blank = para("☐ accept") + para("☐ decline");
+  it("turns a blank accept/decline pair into one pick-one group for the resident", async () => {
+    const { addChoiceTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const r = addChoiceTags(blank, people, "f1");
+    expect(r.groups).toHaveLength(1);
+    expect(r.groups[0]).toMatchObject({ recipient_id: "1", validation: "exact", exact_value: 1, required: true, checkbox_ids: ["f1_choice1_accept", "f1_choice1_decline"] });
+    expect(r.xml).toContain("{{checkbox:1:y:f1_choice1_accept}}");
+    expect(r.xml).not.toContain("☐");
+  });
+  it("leaves a pair staff already ticked alone", async () => {
+    const { addChoiceTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const r = addChoiceTags(para("☒ accept") + para("☐ decline"), people);
+    expect(r.groups).toHaveLength(0);
+  });
+  it("warns about blank staff boxes", async () => {
+    const { blankStaffChoices } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    expect(blankStaffChoices(para("☐ Single room") + para("☐ Double room"))).toEqual(["Room type"]);
+    expect(blankStaffChoices(para("☒ Single room") + para("☐ Double room"))).toEqual([]);
+  });
+});

@@ -13,6 +13,7 @@
  * is found. Test documents (test_mode) are free and are what the first run uses.
  */
 import type { SignerRole } from "./admissionSignerSpots.ts";
+import { applyOps, normalize, PARA_RE, readPara, writePara, type Op } from "./rateForm.ts";
 import type { TagFormat } from "./pandadocFieldTags.ts";
 import type { Recipient } from "./pandadocSend.ts";
 
@@ -30,7 +31,7 @@ export function signwellFormat(recipients: Recipient[]): TagFormat {
   return (kind, role: SignerRole) => `{{${kind === "initials" ? "initial" : kind}:${n[role] ?? 1}:y}}`;
 }
 
-const TAG = /\{\{(?:signature|date|initial):\d+:y\}\}/g;
+const TAG = /\{\{(?:signature|date|initial|checkbox):\d+:y(?::[A-Za-z0-9_]+)?\}\}/g;
 const RUN = /<w:r(?: [^>]*)?>(<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>([^<]*\{\{[^<]*)<\/w:t><\/w:r>/g;
 const BEFORE_COLOR = /<w:(?:spacing|w|kern|position|sz|szCs|highlight|u|effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang)\b/;
 
@@ -56,8 +57,64 @@ export function hideTagText(xml: string): string {
   });
 }
 
+export type CheckboxGroup = { group_name: string; recipient_id: string; checkbox_ids: string[]; validation: "exact"; exact_value: 1; required: true };
+
+/**
+ * The resident's own pick-one choices (accept / decline): each pair that is still blank (both boxes empty) becomes two
+ * required check boxes in one group where exactly one must be ticked, so nobody finishes with both or neither. A pair
+ * staff already ticked is left as it is. Staff / facility boxes (ADL, room type) are never made signable.
+ * `prefix` keeps group and box ids unique across the files of one packet.
+ */
+export function addChoiceTags(xml: string, recipients: Recipient[], prefix = "f1"): { xml: string; groups: CheckboxGroup[]; choices: string[] } {
+  const numbers = signerNumbers(recipients);
+  const role = (["resident", "responsible_party"] as SignerRole[]).find((r) => numbers[r]);
+  if (!role) return { xml, groups: [], choices: [] };
+  const groups: CheckboxGroup[] = [];
+  const paras = [...xml.matchAll(PARA_RE)].map((m) => ({ at: m.index as number, xml: m[0], text: readPara(m[0]).text }));
+  const word = (t: string) => normalize(t).replace(/[\u2610\u2611\u2612]/g, "").trim();
+  const replace = new Map<number, string>();
+  for (let i = 0; i + 1 < paras.length; i++) {
+    const a = paras[i], b = paras[i + 1];
+    if (word(a.text) !== "accept" || word(b.text) !== "decline") continue;
+    if (!/\u2610/.test(a.text) || !/\u2610/.test(b.text) || /[\u2611\u2612]/.test(a.text + b.text)) continue;
+    const n = groups.length + 1;
+    const ids = [`${prefix}_choice${n}_accept`, `${prefix}_choice${n}_decline`];
+    [a, b].forEach((para, k) => {
+      const p = readPara(para.xml);
+      const pos = p.text.indexOf("\u2610");
+      const ops: Op[] = [{ pos, ch: `{{checkbox:${numbers[role]}:y:${ids[k]}}}` }];
+      applyOps(p, ops);
+      replace.set(para.at, writePara(para.xml, p));
+    });
+    groups.push({ group_name: `${prefix}_choice${n}`, recipient_id: String(numbers[role]), checkbox_ids: ids, validation: "exact", exact_value: 1, required: true });
+  }
+  if (!groups.length) return { xml, groups, choices: [] };
+  let result = "", last = 0;
+  for (const [at, repl] of [...replace.entries()].sort((x, y) => x[0] - y[0])) {
+    const orig = paras.find((q) => q.at === at)!;
+    result += xml.slice(last, at) + repl;
+    last = at + orig.xml.length;
+  }
+  result += xml.slice(last);
+  return { xml: result, groups, choices: groups.map((_g, i) => `Accept or decline (${i + 1})`) };
+}
+
+/** Staff / facility boxes (ADL, room type) still blank on a form: the preview warns so staff fill them before sending. */
+export function blankStaffChoices(xml: string): string[] {
+  const out: string[] = [];
+  const texts = [...xml.matchAll(PARA_RE)].map((m) => readPara(m[0]).text);
+  const word = (t: string) => normalize(t).replace(/[\u2610\u2611\u2612]/g, "").trim();
+  const blank = (pred: (w: string) => boolean) => {
+    const group = texts.filter((t) => pred(word(t)));
+    return group.length > 0 && !group.some((t) => /[\u2611\u2612]/.test(t));
+  };
+  if (blank((w) => /^(\(9\) )?assistance with personal activities of daily living/.test(w))) out.push("Assistance with daily living (ADL)");
+  if (blank((w) => /^(single room|double room|single \(private\) room|double \(shared\) room)$/.test(w))) out.push("Room type");
+  return out;
+}
+
 /** The create-document body for several files in ONE document (a whole packet: one request, one email per signer). */
-export function buildSignwellPacketBody(name: string, files: { name: string; base64: string }[], recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string> }) {
+export function buildSignwellPacketBody(name: string, files: { name: string; base64: string }[], recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[] }) {
   return {
     name,
     subject: `Please review and sign: ${name}`.slice(0, 200),
@@ -69,11 +126,12 @@ export function buildSignwellPacketBody(name: string, files: { name: string; bas
     files: files.map((f) => ({ name: f.name, file_base64: f.base64 })),
     recipients: recipients.map((r, i) => ({ id: String(i + 1), name: r.name, email: r.email })),
     metadata: opts.metadata,
+    ...(opts.checkboxGroups && opts.checkboxGroups.length ? { checkbox_groups: opts.checkboxGroups } : {}),
   };
 }
 
 /** The create-document body. test_mode true = a free test document that is not legally binding. */
-export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string> }) {
+export function buildSignwellBody(name: string, fileName: string, fileBase64: string, recipients: Recipient[], opts: { testMode: boolean; message: string; metadata: Record<string, string>; checkboxGroups?: CheckboxGroup[] }) {
   return buildSignwellPacketBody(name, [{ name: fileName, base64: fileBase64 }], recipients, opts);
 }
 
