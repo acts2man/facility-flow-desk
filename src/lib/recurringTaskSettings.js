@@ -8,6 +8,7 @@ export function cadenceLabel(t) {
     case "every_other_week": return `Every other ${DAYS[t.weekday] || "week"}, starting ${t.anchor_date || "?"}`;
     case "monthly_first_work_day": return "First work day of each month";
     case "monthly_day": return `Day ${t.month_day} of each month`;
+    case "monthly_last_week_monday": return "Monday of the last business week of each month";
     default: return String(t?.cadence || "");
   }
 }

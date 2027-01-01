@@ -4,6 +4,8 @@
 // STOP lines against the resident's MAR; a person approves or rejects each line. The AI never changes the MAR.
 // Database twin of the role list: public.med_list_can_review() = medication_access_level() = 'edit' (migration 20261224041700).
 
+import { compareMeds, describeDifferences } from "@/lib/medMatch";
+
 export const MED_LIST_BUCKET = "medication-lists";
 export const MED_LIST_MAX_BYTES = Math.floor(4.5 * 1024 * 1024);
 
@@ -83,6 +85,20 @@ export function changedFields(line) {
   for (const [label, was, now] of pairs) if (now) out.push({ label, was: was || "(blank)", now });
   if (line.proposed_prescriber) out.push({ label: "Prescriber", was: "(unchanged)", now: line.proposed_prescriber });
   return out;
+}
+
+/**
+ * The code's own check of a line that names a MAR medication (keep, change, discontinue):
+ * does the list's version differ from the MAR in drug, dose or frequency? Returns a plain
+ * sentence, or "" when there is nothing to flag. The AI never decides this.
+ */
+export function lineCheck(line) {
+  if (!line || !line.current_name || !(line.action === "keep" || line.action === "change")) return "";
+  const r = compareMeds(
+    { name: line.current_name, dosage: line.current_dosage, frequency: line.current_frequency, route: line.current_route },
+    { name: line.proposed_name || line.current_name, dosage: line.proposed_dosage || line.current_dosage, frequency: line.proposed_frequency || line.current_frequency, route: line.proposed_route || line.current_route },
+  );
+  return r.differences.length ? describeDifferences({ differences: r.differences, cannotTell: [] }) : "";
 }
 
 export function canApplyLine(line) {
