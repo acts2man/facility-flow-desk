@@ -69,6 +69,7 @@ vi.mock("@/api/base44Client", () => ({ base44: { auth: { logout: () => Promise.r
 vi.mock("@/components/AlertBadge", () => ({ default: () => null }));
 vi.mock("@/components/DeliveryQueueBadge", () => ({ default: () => null }));
 vi.mock("@/components/TasksNavBadge", () => ({ default: () => null }));
+vi.mock("@/components/communications/ChatUnreadBadge", () => ({ default: () => null }));
 vi.mock("@/components/AttendanceAlertsBadge", () => ({ default: () => null }));
 vi.mock("@/components/ui/SignedImage", () => ({ default: () => null }));
 vi.mock("@/components/support/SupportNotificationsProvider", () => ({ SupportNavBadge: () => null }));
