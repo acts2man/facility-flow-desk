@@ -54,3 +54,15 @@ describe("signwell", () => {
     expect(baaSigned(" ON ")).toBe(true);
   });
 });
+
+describe("signwell packet", () => {
+  it("puts several files in one document with one recipient list", async () => {
+    const { buildSignwellPacketBody, packetFileName } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const b = buildSignwellPacketBody("Packet", [{ name: "01-a.docx", base64: "QQ==" }, { name: "02-b.docx", base64: "Qg==" }], people, { testMode: true, message: "m", metadata: {} });
+    expect(b.files.map((f) => f.name)).toEqual(["01-a.docx", "02-b.docx"]);
+    expect(b.recipients).toHaveLength(2);
+    expect(b.test_mode).toBe(true);
+    expect(packetFileName(0, "LIC 604 Admission Agreement")).toBe("01-LIC-604-Admission-Agreement.docx");
+    expect(packetFileName(11, "")).toBe("12-form.docx");
+  });
+});
