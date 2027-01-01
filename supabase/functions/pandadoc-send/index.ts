@@ -303,7 +303,7 @@ Deno.serve(async (req) => {
     const present = SIGN_ORDER.filter((r) => all.tags.some((t) => t.role === r));
     const spots = Object.fromEntries(present.map((r) => [r, all.tags.filter((t) => t.role === r).map((t) => t.kind)]));
     const docName = String(row.document_name || "Admission form");
-    if (action === "preview") return json({ success: true, ...(await senderInfo(supa, source, String(row[ownerCol] ?? ""), [row.form, row.document_type, row.document_name])), document_name: docName, roles_present: present, spots, choices: addChoiceTags(xml, [{ role: "resident", name: "x", email: "x@x.x" }]).groups.length, blank_staff_choices: blankStaffChoices(xml) });
+    if (action === "preview") return json({ success: true, ...(await senderInfo(supa, source, String(row[source === "resident" ? "resident_id" : "lead_id"] ?? ""), [row.form, row.document_type, row.document_name])), document_name: docName, roles_present: present, spots, choices: addChoiceTags(xml, [{ role: "resident", name: "x", email: "x@x.x" }]).groups.length, blank_staff_choices: blankStaffChoices(xml) });
     if (present.length === 0) return json({ success: false, error: "This form has no signature spots to sign." });
 
     // 3. Recipients, and the key.

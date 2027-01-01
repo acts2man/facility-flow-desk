@@ -29,6 +29,9 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, llcInboxLabel, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 import { searchThreadsOnServer } from "@/lib/emailRecipientsApi";
+import { useSharedFolders } from "@/components/communications/workspace/SharedFoldersSection";
+import { SHARED_FILINGS_KEY, fetchSharedFilings } from "@/lib/sharedFoldersApi";
+import { folderPath } from "@/lib/sharedFolders";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -519,9 +522,20 @@ export default function Communications() {
     enabled: !!actualUser?.id,
     refetchInterval: 30000,
   });
+  // Shared inbox folders (and subfolders) are visible to everyone who can open
+  // that inbox; the database decides who sees which.
+  const { data: sharedRows } = useSharedFolders();
+  const { data: sharedFilings } = useQuery({
+    queryKey: SHARED_FILINGS_KEY,
+    queryFn: fetchSharedFilings,
+    refetchInterval: 20000,
+  });
   const folders = useMemo(
-    () => (folderRows || []).map(f => ({ id: f.id, name: f.name })),
-    [folderRows]
+    () => [
+      ...(folderRows || []).map(f => ({ id: f.id, name: f.name })),
+      ...(sharedRows || []).map(f => ({ id: f.id, name: folderPath(sharedRows, f.id), shared: true, department_key: f.department_key })),
+    ],
+    [folderRows, sharedRows]
   );
 
   // Per-user thread→folder assignments (communication_thread_folder rows for
@@ -535,14 +549,18 @@ export default function Communications() {
   });
   const folderMap = useMemo(() => {
     const m = {};
+    for (const r of (sharedFilings || [])) if (r.thread_id) m[r.thread_id] = r.folder_id;
+    // A personal filing overrides a shared one for that person.
     for (const r of (assignRows || [])) if (r.thread_id) m[r.thread_id] = r.folder_id;
     return m;
-  }, [assignRows]);
+  }, [assignRows, sharedFilings]);
 
   // Label for the active folder view (looked up by id).
   const activeFolderLabel = useMemo(
-    () => folders.find(f => f.id === activeFolderId)?.name || "Folder",
-    [folders, activeFolderId]
+    () => (sharedRows || []).some(f => f.id === activeFolderId)
+      ? folderPath(sharedRows, activeFolderId)
+      : folders.find(f => f.id === activeFolderId)?.name || "Folder",
+    [folders, activeFolderId, sharedRows]
   );
 
   const threads = useMemo(() => {
@@ -805,6 +823,7 @@ export default function Communications() {
   const handleDeleteFolder = async (folderId) => {
     await base44.functions.invoke("deleteFolder", { folder_id: folderId });
     qc.invalidateQueries({ queryKey: ["communication-folders", actualUser?.id] });
+    qc.invalidateQueries({ queryKey: SHARED_FILINGS_KEY });
     qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
     qc.invalidateQueries({
       predicate: q =>
@@ -826,6 +845,7 @@ export default function Communications() {
     else if (target.type === "junk") await base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true });
     else return;
     qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
+    qc.invalidateQueries({ queryKey: SHARED_FILINGS_KEY });
     qc.invalidateQueries({
       predicate: q =>
         typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
