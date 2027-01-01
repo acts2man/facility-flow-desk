@@ -62,3 +62,11 @@ describe("findRelatedThreads", () => {
     expect(describeOffset(0)).toBe("same time");
   });
 });
+
+describe("one-letter search words", () => {
+  it("must stand alone, so J does not match every email", () => {
+    const mk = (preview) => ({ id: "t", subject: "", last_message_preview: preview });
+    expect(threadMatchesSearch(mk("Payment for J. Doe"), "", "j doe")).toBe(true);
+    expect(threadMatchesSearch(mk("Payment for Jane Doe"), "", "j doe")).toBe(false);
+  });
+});

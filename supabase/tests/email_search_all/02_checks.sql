@@ -11,6 +11,7 @@ select pg_temp.chk('thread with only one of the words is not returned',
 select pg_temp.chk('department scope narrows', (select count(*) from public.communication_search_threads('jane doe bill', 'team', 'billing')) = 2);
 select pg_temp.chk('newest first', (select id from public.communication_search_threads('jane doe bill') limit 1) = '00000000-0000-0000-0000-000000000002');
 select pg_temp.chk('paging: limit 1 offset 1 gives the older one', (select id from public.communication_search_threads('jane doe bill', null,null,null,null,1,1)) = '00000000-0000-0000-0000-000000000001');
+select pg_temp.chk('a one-letter word must stand alone (J. matches, Jane alone does not)', (select array_agg(id::text) from public.communication_search_threads('j doe bill')) = array['00000000-0000-0000-0000-000000000001']);
 select pg_temp.chk('blank query returns nothing', (select count(*) from public.communication_search_threads('   ')) = 0);
 select pg_temp.chk('percent and underscore are literal, not wildcards', (select count(*) from public.communication_search_threads('%_%')) = 0);
 set app.dept = 'placement';

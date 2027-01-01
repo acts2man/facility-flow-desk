@@ -28,6 +28,7 @@ import { usePersistedBoolean } from "@/hooks/usePersistedBoolean";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useLlcSenders, findLlcSender, llcInboxLabel, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
+import { searchThreadsOnServer } from "@/lib/emailRecipientsApi";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -439,10 +440,38 @@ export default function Communications() {
     const raw = mergeThreadsById(byScope.all, byScope.personal, byScope.team, byScope.workforce, internalOk);
     return filterThreadsByAccess(raw, user, functionalRole);
   }, [sentResult, user, functionalRole]);
-  const threadSource = useMemo(
-    () => (sentTabOpen && sentThreadPool.length ? mergeThreadsById(allThreads, sentThreadPool) : allThreads),
-    [sentTabOpen, sentThreadPool, allThreads]
+  // ── Whole-mailbox search ──
+  // The lists above hold only the newest threads. Typing in the search box asks the database
+  // (communication_search_threads) for every thread, of the inbox being viewed, that holds all the
+  // typed words in a message. The database applies the same access rule as the thread list, and the
+  // rows still go through filterThreadsByAccess below, so nothing outside the person's inboxes shows.
+  const [inboxSearchQuery, setInboxSearchQuery] = useState("");
+  const [searchLimit, setSearchLimit] = useState(200);
+  const searchScope = (() => {
+    const v = (isSupervisor || isMultiDept) ? selectedView : { type: inboxMode === "team" ? "dept" : inboxMode, key: user?.department };
+    if (v?.type === "dept" && v.key && v.key !== WORKFORCE_DEPARTMENT_KEY) return { inboxType: "team", departmentKey: v.key };
+    if (v?.type === "llc" && v.key) return { departmentKey: WORKFORCE_DEPARTMENT_KEY, departmentInboxId: v.key };
+    return {};
+  })();
+  const searchScopeKey = JSON.stringify(searchScope);
+  useEffect(() => { setSearchLimit(200); }, [inboxSearchQuery, searchScopeKey]);
+  const { data: searchRows = [], isFetching: searchFetching } = useQuery({
+    queryKey: ["comm-search-server", inboxSearchQuery, searchScopeKey, searchLimit],
+    queryFn: () => searchThreadsOnServer(inboxSearchQuery, { ...searchScope, limit: searchLimit }).catch(() => []),
+    enabled: !!user && inboxSearchQuery.length >= 2,
+    staleTime: 15000,
+    keepPreviousData: true,
+  });
+  const searchPool = useMemo(
+    () => (inboxSearchQuery.length >= 2 && searchRows.length ? filterThreadsByAccess(searchRows, user, functionalRole) : []),
+    [inboxSearchQuery, searchRows, user, functionalRole]
   );
+  const serverSearchHitIds = useMemo(() => new Set(searchPool.map(t => t.id)), [searchPool]);
+  const threadSource = useMemo(() => {
+    let base = sentTabOpen && sentThreadPool.length ? mergeThreadsById(allThreads, sentThreadPool) : allThreads;
+    if (searchPool.length) base = mergeThreadsById(base, searchPool);
+    return base;
+  }, [sentTabOpen, sentThreadPool, allThreads, searchPool]);
 
   // Derive threads for the center panel based on selected view / inbox mode.
   // Trash/Junk are cross-folder views; every normal folder hides both
@@ -1013,6 +1042,11 @@ export default function Communications() {
                 onNewDirectMessage={() => setNewDMOpen(true)}
                 onCompose={() => setComposeOpen(true)}
                 controlledFilterTab={inboxFilterTab}
+                onSearchQueryChange={setInboxSearchQuery}
+                serverSearchHitIds={serverSearchHitIds}
+                serverSearchLoading={searchFetching}
+                serverSearchHasMore={inboxSearchQuery.length >= 2 && searchRows.length >= searchLimit && searchLimit < 1000}
+                onLoadMoreSearch={() => setSearchLimit(n => Math.min(n + 200, 1000))}
                 onFilterTabChange={setInboxFilterTab}
                 sentThreadIds={sentResult?.ids}
                 sentLoading={sentTabOpen && loadingSent}

@@ -118,20 +118,28 @@ as $$
     where length(w) > 0
     limit 8
   ),
+  -- Words of 2+ letters match anywhere inside the text (case ignored); a one-letter word ("J")
+  -- must stand alone, otherwise it matches nearly every email.
   pats as (
-    select array_agg('%' || replace(replace(replace(w, '\', '\\'), '%', '\%'), '_', '\_') || '%') as p
+    select array_agg('%' || replace(replace(replace(w, '\', '\\'), '%', '\%'), '_', '\_') || '%')
+             filter (where length(w) > 1) as p,
+           array_agg('(^|[^a-z0-9])' || regexp_replace(w, '([^a-z0-9])', '\\\1', 'g') || '([^a-z0-9]|$)')
+             filter (where length(w) = 1) as r,
+           count(*) as n
     from words
   ),
   hits as (
     select s.thread_id
     from public.communication_message_search s, pats
-    where pats.p is not null and s.h like all (pats.p)
+    where pats.n > 0
+      and (pats.p is null or s.h like all (pats.p))
+      and (pats.r is null or s.h ~ all (pats.r))
     union
     select t.id::text
     from public.communication_thread t, pats
-    where pats.p is not null
-      and lower(concat_ws(' ', t.subject, t.last_message_preview, t.from_email, t.contact_email, t.to_email))
-          like all (pats.p)
+    where pats.n > 0
+      and (pats.p is null or lower(concat_ws(' ', t.subject, t.last_message_preview, t.from_email, t.contact_email, t.to_email)) like all (pats.p))
+      and (pats.r is null or lower(concat_ws(' ', t.subject, t.last_message_preview, t.from_email, t.contact_email, t.to_email)) ~ all (pats.r))
   )
   select t.*
   from public.communication_thread t
@@ -145,7 +153,7 @@ as $$
     and (p_assigned_to is null or t.assigned_to = p_assigned_to)
     and (p_department_inbox_id is null or t.department_inbox_id = p_department_inbox_id)
   order by t.last_message_at desc nulls last, t.id
-  limit least(greatest(coalesce(p_limit, 200), 1), 500)
+  limit least(greatest(coalesce(p_limit, 200), 1), 1000)
   offset greatest(coalesce(p_offset, 0), 0);
 $$;
 

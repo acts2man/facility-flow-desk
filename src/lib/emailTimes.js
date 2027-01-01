@@ -80,7 +80,13 @@ export function threadMatchesSearch(thread, name, query, bodyHitIds) {
     searchableDateText(thread?.last_message_at),
   ].filter(Boolean).join(" \n ").toLowerCase();
   // Every typed word must appear somewhere (any order), like Gmail.
-  return words.every((w) => hay.includes(w));
+  return words.every((w) => wordInText(w, hay));
+}
+
+/** A word of 2+ letters matches anywhere; a one-letter word must stand alone (so "J" does not match every email). */
+export function wordInText(w, hay) {
+  if (w.length > 1) return hay.includes(w);
+  return new RegExp(`(^|[^a-z0-9])${w.replace(/[^a-z0-9]/g, "\\$&")}([^a-z0-9]|$)`).test(hay);
 }
 
 /** Lower-cased words typed in a search box ("Jane Doe BILL" -> ["j","white","bill"]). */

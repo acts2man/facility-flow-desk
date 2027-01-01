@@ -15,7 +15,6 @@ import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { filterSentThreads } from "@/lib/sentThreads";
 import NewEmailAlertControls from "@/components/communications/NewEmailAlertControls";
 import { formatEmailDateTime, formatEmailDateTimeLong, threadMatchesSearch } from "@/lib/emailTimes";
-import { searchThreadIdsByMessageText } from "@/lib/emailRecipientsApi";
 
 const INBOX_LABELS = {
   my: "My Inbox",
@@ -48,6 +47,12 @@ export default function GHLInboxPanel({
   // owns its own state (back-compat for any caller not in the workspace).
   controlledFilterTab,
   onFilterTabChange,
+  // Whole-mailbox search (the page asks the server; see communication_search_threads).
+  onSearchQueryChange,
+  serverSearchHitIds,
+  serverSearchLoading = false,
+  serverSearchHasMore = false,
+  onLoadMoreSearch,
   // Sent tab: ids of the sent threads in this user's scopes, fetched by the
   // page while Sent is open (src/lib/sentThreads.js). The page also merges
   // older sent threads into `threads`, so this covers every sent thread in
@@ -77,8 +82,8 @@ export default function GHLInboxPanel({
   const qc = useQueryClient();
   const { isThreadUnread } = useThreadReadState();
   const [search, setSearch] = useState("");
-  // Threads whose message text (not just subject/preview) holds every typed word.
-  const [bodyHitIds, setBodyHitIds] = useState(() => new Set());
+  // Threads the server found with every typed word somewhere in the messages.
+  const bodyHitIds = serverSearchHitIds;
   const [internalFilterTab, setInternalFilterTab] = useState("All");
   const filterTab = controlledFilterTab ?? internalFilterTab;
   const setFilterTab = (next) => {
@@ -103,19 +108,13 @@ export default function GHLInboxPanel({
   const toggleInArray = (setter, val) =>
     setter(prev => prev.includes(val) ? prev.filter(x => x !== val) : [...prev, val]);
 
-  // Ask the database which loaded threads hold the typed words inside a message.
+  // Tell the page what is typed (after a short pause); it searches the whole mailbox on the server.
   useEffect(() => {
+    if (!onSearchQueryChange) return undefined;
     const q = search.trim();
-    if (q.length < 2) { setBodyHitIds(prev => (prev.size ? new Set() : prev)); return undefined; }
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const ids = await searchThreadIdsByMessageText(threads.map(t => t.id), q);
-        if (!cancelled) setBodyHitIds(new Set(ids));
-      } catch { if (!cancelled) setBodyHitIds(new Set()); }
-    }, 350);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [search, threads]);
+    const timer = setTimeout(() => onSearchQueryChange(q.length >= 2 ? q : ""), 350);
+    return () => clearTimeout(timer);
+  }, [search, onSearchQueryChange]);
 
   const filtersRef = useRef(null);
   useEffect(() => {
@@ -969,6 +968,21 @@ export default function GHLInboxPanel({
               </div>
             );
           })
+        )}
+        {search.trim().length >= 2 && (serverSearchLoading || serverSearchHasMore) && (
+          <div className="flex justify-center py-3">
+            {serverSearchLoading ? (
+              <span className="text-[12px] text-muted-foreground">Searching the whole mailbox…</span>
+            ) : (
+              <button
+                type="button"
+                onClick={onLoadMoreSearch}
+                className="text-[12px] font-medium text-primary hover:underline"
+              >
+                Show more matches
+              </button>
+            )}
+          </div>
         )}
       </div>
       )}
