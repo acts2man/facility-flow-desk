@@ -9,7 +9,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { escapeLike, isPlainEmail, isStaleUnfinishedClaim } from "../_shared/resendWebhook.ts";
 import {
-  DEPT_BY_LOCAL, isPauboxUrl, MAX_INBOUND_FILE_BYTES, PAUBOX_INBOUND_EVENT, readInbound, verifyPauboxSignature,
+  DEPT_BY_LOCAL, isInboundEvent, isPauboxUrl, MAX_INBOUND_FILE_BYTES, PAUBOX_INBOUND_EVENT, readInbound, verifyPauboxSignature,
 } from "../_shared/pauboxInbound.ts";
 
 const reply = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
@@ -27,11 +27,14 @@ Deno.serve(async (req) => {
 
   let event: any;
   try { event = JSON.parse(rawBody); } catch { return reply(400, { error: "bad_json" }); }
-  if (event?.event_name !== PAUBOX_INBOUND_EVENT) return reply(200, { ok: true, ignored: true });
+  if (!isInboundEvent(event)) {
+    console.log("PAUBOX_INBOUND_IGNORED", String(event?.event_name ?? "").slice(0, 60));
+    return reply(200, { ok: true, ignored: true });
+  }
   const mail = readInbound(event);
   if (!event.id || !mail) {
     console.log("PAUBOX_INBOUND_UNREADABLE", JSON.stringify({ has_id: !!event.id, has_data: !!event?.payload?.data }));
-    return reply(200, { ok: false, error: "unreadable_event" });
+    return reply(422, { ok: false, error: "unreadable_event" });
   }
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
