@@ -58,25 +58,31 @@ async function swFieldTypes(key: string, id: string): Promise<Record<string, num
   walk(r.body?.fields);
   return out;
 }
-/** Create the document; when tick boxes were asked for but SignWell stored none, remove it and try the other spelling of the tag. */
+/**
+ * Create the document as a DRAFT (nothing is emailed), read back the fields SignWell stored, and only then send it.
+ * When tick boxes were asked for but SignWell stored none, the draft is removed and the other spelling of the tag is tried;
+ * if that also stores none, nothing is sent and staff are told. Draft documents email nobody, so no signer ever gets a dead link.
+ */
 async function swCreateChecked(key: string, build: (checkTag: string) => any) {
   const tries = ["checkbox", "check"];
-  let last: any = null;
+  let made: any = null, body: any = null;
   for (let i = 0; i < tries.length; i++) {
-    const body = build(tries[i]);
-    const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    body = { ...build(tries[i]), draft: true };
+    made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!made.ok || !made.body?.id) return { made, body };
-    last = { made, body };
     const wanted = (body.checkbox_groups || []).length;
-    if (!wanted) return last;
     const seen = await swFieldTypes(key, String(made.body.id)).catch(() => ({} as Record<string, number>));
-    console.log(`[pandadoc-send] signwell fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (groups asked: ${wanted})`);
-    if ((seen.checkbox || 0) > 0 || i === tries.length - 1) return last;
+    console.log(`[pandadoc-send] signwell draft fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (tick-box groups asked: ${wanted})`);
+    if (!wanted || (seen.checkbox || 0) > 0) break;
     await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
+    if (i === tries.length - 1) return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
   }
-  return last;
+  const sent = await sw(key, `/documents/${made.body.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+  if (!sent.ok) { await sw(key, `/documents/${made.body.id}`, { method: "DELETE" }); return { made: sent, body }; }
+  return { made, body: { ...body, draft: false } };
 }
 const swError = (r: { status: number; body: any }) =>
+  r.body?.crm === "no_checkbox_fields" ? "Nothing was sent. SignWell did not create the accept/decline tick boxes for this form, so the signer could not choose. Please tell support." :
   r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
   : `SignWell error ${r.status}: ${String(r.body?.message || r.body?.error || r.body?.raw || JSON.stringify(r.body?.errors || "")).slice(0, 200)}`;
 
