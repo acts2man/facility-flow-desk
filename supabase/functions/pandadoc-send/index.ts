@@ -74,33 +74,34 @@ async function swFieldTypes(key: string, id: string, showRaw = false): Promise<{
   return { counts, raw };
 }
 /**
- * Create the document as a DRAFT (nothing is emailed), read back the fields SignWell stored, and only then send it.
- * When tick boxes were asked for but SignWell stored none, the draft is removed and the other spelling of the tag is tried;
- * if that also stores none, nothing is sent and staff are told. Draft documents email nobody, so no signer ever gets a dead link.
+ * Create the SignWell document and read its fields back. SignWell shows no fields on a DRAFT (not even signatures), so
+ * drafts cannot be checked; the document is created for sending instead.
+ * TEST documents (the made-up SignWellTest person only): create, read the stored fields, and if tick boxes were asked for
+ * but none were stored, remove it and try the other tag spelling; if neither works, keep the last one and say so.
+ * Every other document is created once with the default spelling and the field counts are only logged.
  */
 async function swCreateChecked(key: string, build: (checkTag: string) => any) {
-  const tries = ["checkbox", "check"];
+  const test = build("checkbox").test_mode === true;
+  const tries = test ? ["checkbox", "check"] : ["checkbox"];
   let made: any = null, body: any = null;
   for (let i = 0; i < tries.length; i++) {
-    body = { ...build(tries[i]), draft: true };
+    body = { ...build(tries[i]), draft: false };
     made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!made.ok || !made.body?.id) return { made, body };
     const wanted = (body.checkbox_groups || []).length;
-    const got = await swFieldTypes(key, String(made.body.id), body.test_mode === true).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
-    const seen = got.counts;
-    console.log(`[pandadoc-send] signwell draft fields with "${tries[i]}" tags: ${JSON.stringify(seen)} (tick-box groups asked: ${wanted}) raw: ${got.raw}`);
-    if (!wanted || (seen.checkbox || 0) > 0) break;
-    // Test mode only: keep the last draft (it emails nobody) so the cause can be read afterwards.
-    if (i === tries.length - 1 && body.test_mode === true) console.log(`[pandadoc-send] kept unsent test draft ${made.body.id}`);
-    else await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
-    if (i === tries.length - 1) return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
+    const got = await swFieldTypes(key, String(made.body.id), test).catch((e) => ({ counts: {} as Record<string, number>, raw: `read failed: ${String(e).slice(0, 120)}` }));
+    console.log(`[pandadoc-send] signwell fields with "${tries[i]}" tags: ${JSON.stringify(got.counts)} (tick-box groups asked: ${wanted}) raw: ${got.raw}`);
+    if (!test || !wanted || (got.counts.checkbox || 0) > 0) return { made, body };
+    if (i === tries.length - 1) {
+      console.log(`[pandadoc-send] kept test document ${made.body.id} with no tick boxes`);
+      return { made: { ok: false, status: 422, body: { crm: "no_checkbox_fields" } }, body };
+    }
+    await sw(key, `/documents/${made.body.id}`, { method: "DELETE" });
   }
-  const sent = await sw(key, `/documents/${made.body.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
-  if (!sent.ok) { await sw(key, `/documents/${made.body.id}`, { method: "DELETE" }); return { made: sent, body }; }
-  return { made, body: { ...body, draft: false } };
+  return { made, body };
 }
 const swError = (r: { status: number; body: any }) =>
-  r.body?.crm === "no_checkbox_fields" ? "Nothing was sent. SignWell did not create the accept/decline tick boxes for this form, so the signer could not choose. Please tell support." :
+  r.body?.crm === "no_checkbox_fields" ? "SignWell did not create the accept/decline tick boxes for this test form. The test document was kept so support can look at it." :
   r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
   : `SignWell error ${r.status}: ${String(r.body?.message || r.body?.error || r.body?.raw || JSON.stringify(r.body?.errors || "")).slice(0, 200)}`;
 
