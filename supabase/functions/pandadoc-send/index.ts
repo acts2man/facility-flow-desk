@@ -100,6 +100,7 @@ async function swCreateChecked(key: string, build: (checkTag: string) => any) {
   }
   return { made, body };
 }
+const NO_ESIGN = "E-signature is not turned on yet for real residents. Print the form, have it signed, and upload the signed copy to the Documents tab.";
 const swError = (r: { status: number; body: any }) =>
   r.body?.crm === "no_checkbox_fields" ? "SignWell did not create the accept/decline tick boxes for this test form. The test document was kept so support can look at it." :
   r.status === 401 || r.status === 403 ? "SignWell did not accept the API key. Check the SIGNWELL_API_KEY secret."
@@ -214,7 +215,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   if (!UUID.test(ownerId) || rows.some((r: any) => String(r[ownerCol] ?? "") !== ownerId)) return json({ success: false, error: "These forms do not all belong to the same person." });
   const ownerRow = await supa.from(source === "resident" ? "resident" : "lead").select("last_name").eq("id", ownerId).maybeSingle();
   const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
-  if (provider !== "signwell") return json({ success: false, error: "Sending the whole packet in one request needs SignWell. Send each form with its own button." });
+  if (provider !== "signwell") return json({ success: false, error: NO_ESIGN });
   const key = Deno.env.get("SIGNWELL_API_KEY");
   if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
@@ -334,8 +335,10 @@ Deno.serve(async (req) => {
     const ownerTable = source === "resident" ? "resident" : "lead";
     const ownerRow = await supa.from(ownerTable).select("last_name").eq("id", String(row[source === "resident" ? "resident_id" : "lead_id"] ?? "")).maybeSingle();
     const provider = providerForOwner(Deno.env.get("ESIGN_PROVIDER"), Deno.env.get("SIGNWELL_BAA_SIGNED"), (ownerRow.data as { last_name?: string } | null)?.last_name);
-    const key = Deno.env.get(provider === "signwell" ? "SIGNWELL_API_KEY" : "PANDADOC_API_KEY");
-    if (!key) return json({ success: false, error: provider === "signwell" ? "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." : "PandaDoc is not set up yet: the PANDADOC_API_KEY secret is missing." });
+    // PandaDoc was cancelled (2027-01-01): a real record with no signed SignWell agreement sends nothing.
+    if (provider !== "signwell") return json({ success: false, error: NO_ESIGN });
+    const key = Deno.env.get("SIGNWELL_API_KEY");
+    if (!key) return json({ success: false, error: "SignWell is not set up yet: the SIGNWELL_API_KEY secret is missing." });
 
     // 4. One open request per document.
     const ownerCol = source === "resident" ? "resident_id" : "lead_id";
