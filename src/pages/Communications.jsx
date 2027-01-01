@@ -254,6 +254,14 @@ export default function Communications() {
 
   const isNarrow = useViewportNarrow();
   const { widths, collapsed, startDrag, toggleCollapsed } = useResizableColumns(LAYOUT_DEFAULTS);
+  // Double-click an email: hide the folder list and message list so the reading pane fills the screen.
+  const [readingExpanded, setReadingExpanded] = useState(false);
+  useEffect(() => {
+    if (!readingExpanded) return undefined;
+    const onKey = (e) => { if (e.key === "Escape" && !e.defaultPrevented) setReadingExpanded(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readingExpanded]);
 
   // Deep-link handler: /communications?thread={threadId} auto-selects that
   // thread and switches the active inbox to wherever it lives.
@@ -990,11 +998,12 @@ export default function Communications() {
       }}>
         {/* ── Column 1: Folder rail ── */}
         <div style={{
+          display: readingExpanded ? "none" : "flex",
           width: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
           minWidth: collapsed.folderRail ? "44px" : `${widths.folderRail}px`,
           flexShrink: 0,
           borderRight: "1px solid hsl(var(--border))",
-          display: "flex", flexDirection: "column",
+          flexDirection: "column",
           background: "hsl(var(--card))",
           transition: "width 0.15s ease, min-width 0.15s ease",
         }}>
@@ -1027,7 +1036,7 @@ export default function Communications() {
           />
         </div>
 
-        {!collapsed.folderRail && (
+        {!collapsed.folderRail && !readingExpanded && (
           <ResizeHandle
             ariaLabel="Resize folder rail"
             onMouseDown={(e) => startDrag("folderRail", e, { min: 180, max: 360 })}
@@ -1046,10 +1055,11 @@ export default function Communications() {
               minWidth: `${widths.messageList}px`,
               flexShrink: 0,
               borderRight: "1px solid hsl(var(--border))",
-              display: "flex", flexDirection: "column",
+              display: readingExpanded ? "none" : "flex", flexDirection: "column",
               background: "hsl(var(--card))",
             }}>
               <GHLInboxPanel
+                onOpenThreadExpanded={(id) => { handleSelectThread(id); setReadingExpanded(true); }}
                 inboxMode={activeViewType}
                 setInboxMode={(isSupervisor || isMultiDept) ? undefined : setInboxMode}
                 inboxLabel={activeViewLabel}
@@ -1083,16 +1093,30 @@ export default function Communications() {
               />
             </div>
 
-            <ResizeHandle
-              ariaLabel="Resize message list"
-              onMouseDown={(e) => startDrag("messageList", e, { min: 280, max: 560 })}
-            />
+            {!readingExpanded && (
+              <ResizeHandle
+                ariaLabel="Resize message list"
+                onMouseDown={(e) => startDrag("messageList", e, { min: 280, max: 560 })}
+              />
+            )}
 
             {/* ── Column 3: Reading pane (+ optional contact strip) ── */}
             <div style={{
               flex: 1, minWidth: 0, minHeight: 0,
               display: "flex", flexDirection: "column", overflow: "hidden",
             }}>
+              {readingExpanded && (
+                <div style={{ padding: "0.375rem 0.75rem", borderBottom: "1px solid hsl(var(--border))", background: "hsl(var(--card))", flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => setReadingExpanded(false)}
+                    title="Back to the list (Esc)"
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold text-foreground hover:bg-muted/60 cursor-pointer"
+                  >
+                    ← Back to list
+                  </button>
+                </div>
+              )}
               {selectedThread && !isInternal && (
                 <ReadingPaneActionBar
                   onReply={() => openComposeWindow("reply")}

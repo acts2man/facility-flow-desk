@@ -278,15 +278,16 @@ export default function PopoutCompose({
           <button
             type="button"
             onClick={() => setPopped(p => !p)}
-            title={popped ? "Bring back into this window" : "Open in its own window (for a second screen)"}
+            title={popped ? "Bring back into this window" : "Pop out: open in its own window you can drag to another screen"}
             aria-label={popped ? "Bring back into this window" : "Open in its own window"}
-            style={titleBtnStyle}
+            style={{ ...titleBtnStyle, width: "auto", padding: "0 0.5rem", color: "hsl(var(--primary))" }}
             onMouseEnter={(e) => e.currentTarget.style.background = "hsl(var(--muted)/0.5)"}
             onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
           >
             {popped
               ? <Undo2 style={{ width: "0.9rem", height: "0.9rem" }} />
               : <ExternalLink style={{ width: "0.9rem", height: "0.9rem" }} />}
+            <span style={{ marginLeft: "0.25rem", fontSize: "0.75rem", fontWeight: 600 }}>{popped ? "Bring back" : "Pop out"}</span>
           </button>
 
           {!narrow && (

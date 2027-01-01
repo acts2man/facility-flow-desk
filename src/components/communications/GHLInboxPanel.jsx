@@ -7,7 +7,7 @@ import { CHAT_UNREAD_QUERY_KEY, chatUnreadByThread } from "@/lib/chatUnread";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X, Ban,
-  FolderInput, ChevronDown, SlidersHorizontal,
+  FolderInput, ChevronDown, SlidersHorizontal, MailOpen, Maximize2,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -43,7 +43,7 @@ const FILTER_TABS = ["Unread", "All", "Sent", "Drafts", "Starred"];
 
 export default function GHLInboxPanel({
   inboxMode, setInboxMode, threads, isLoading, selectedThreadId, onSelectThread,
-  isSupervisor = false, inboxLabel, getThreadInboxLabel, onNewDirectMessage, onCompose,
+  onOpenThreadExpanded, isSupervisor = false, inboxLabel, getThreadInboxLabel, onNewDirectMessage, onCompose,
   // Optional controlled-tab handshake — lets the workspace's FolderRail
   // Filters section drive the active tab. When unspecified the component
   // owns its own state (back-compat for any caller not in the workspace).
@@ -82,7 +82,16 @@ export default function GHLInboxPanel({
 }) {
   const { user } = useAuth();
   const qc = useQueryClient();
-  const { isThreadUnread: isEmailThreadUnread } = useThreadReadState();
+  const { isThreadUnread: isEmailThreadUnread, setThreadsReadState } = useThreadReadState();
+  // Right-click menu on a row: { x, y, thread }.
+  const [rowMenu, setRowMenu] = useState(null);
+  useEffect(() => {
+    if (!rowMenu) return undefined;
+    const close = () => setRowMenu(null);
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close); window.addEventListener("scroll", close, true); window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", close, true); window.removeEventListener("keydown", onKey); };
+  }, [rowMenu]);
   // Chats are unread by what the database says (chat_unread_counts), not by the email read flag.
   const { data: chatUnreadRows = [] } = useQuery({
     queryKey: [CHAT_UNREAD_QUERY_KEY, user?.id],
@@ -329,6 +338,15 @@ export default function GHLInboxPanel({
     }
   }
 
+  // Chats keep their own unread count, so read/unread here covers emails only.
+  const isChatThread = (t) => t?.source_channel === "internal" || t?.inbox_type === "internal" || t?.department_key === "internal";
+  const markThreads = async (ids, read) => {
+    const emailIds = ids.filter((id) => !isChatThread(threads.find((t) => t.id === id)));
+    const err = await setThreadsReadState(emailIds, read);
+    if (err) window.alert(`Could not mark as ${read ? "read" : "unread"}: ${err}`);
+  };
+  const bulkMarkRead = () => runBulk((ids) => markThreads(ids, true));
+  const bulkMarkUnread = () => runBulk((ids) => markThreads(ids, false));
   const bulkTrash = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: true }));
   const bulkRestore = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: false }));
   const bulkJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true }));
@@ -661,6 +679,22 @@ export default function GHLInboxPanel({
 
           {selected.size > 0 && (
             <div className="flex items-center gap-1.5 ml-auto">
+              <button
+                onClick={bulkMarkRead}
+                disabled={bulkBusy}
+                title="Mark the selected emails as read"
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold border border-border text-foreground hover:bg-muted/60 disabled:opacity-50"
+              >
+                <MailOpen className="w-3.5 h-3.5" /> Mark read
+              </button>
+              <button
+                onClick={bulkMarkUnread}
+                disabled={bulkBusy}
+                title="Mark the selected emails as unread"
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold border border-border text-foreground hover:bg-muted/60 disabled:opacity-50"
+              >
+                <Mail className="w-3.5 h-3.5" /> Mark unread
+              </button>
               {isTrashView ? (
                 <>
                   <button
@@ -865,6 +899,9 @@ export default function GHLInboxPanel({
                 }}
                 onDragEnd={() => setDraggingId(null)}
                 onClick={() => onSelectThread(thread.id)}
+                onDoubleClick={() => onOpenThreadExpanded?.(thread.id)}
+                onContextMenu={(e) => { e.preventDefault(); setRowMenu({ x: e.clientX, y: e.clientY, thread }); }}
+                title="Double-click to open full width. Right-click for more."
                 aria-selected={isSelected}
                 className={`relative flex items-start gap-2.5 pl-4 pr-3 py-2.5 min-h-[68px]
                   border-b border-border/40
@@ -998,6 +1035,32 @@ export default function GHLInboxPanel({
         )}
       </div>
       )}
+      {rowMenu && (() => {
+        const t = rowMenu.thread;
+        const ids = selected.has(t.id) && selected.size > 1 ? [...selected] : [t.id];
+        const many = ids.length > 1;
+        const chat = isChatThread(t);
+        const item = "w-full text-left px-3 py-1.5 text-[13px] flex items-center gap-2 hover:bg-muted/60 cursor-pointer";
+        return (
+          <div
+            role="menu"
+            className="fixed z-50 min-w-[210px] rounded-md border border-border bg-card text-foreground shadow-lg py-1"
+            style={{ left: Math.min(rowMenu.x, window.innerWidth - 230), top: Math.min(rowMenu.y, window.innerHeight - 140) }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button role="menuitem" className={item} onClick={() => { setRowMenu(null); onSelectThread(t.id); }}><Mail className="w-3.5 h-3.5" /> Open</button>
+            {onOpenThreadExpanded && (
+              <button role="menuitem" className={item} onClick={() => { setRowMenu(null); onOpenThreadExpanded(t.id); }}><Maximize2 className="w-3.5 h-3.5" /> Open full width</button>
+            )}
+            {!chat && (
+              <>
+                <button role="menuitem" className={item} onClick={() => { setRowMenu(null); markThreads(ids, true); }}><MailOpen className="w-3.5 h-3.5" /> Mark {many ? `${ids.length} as read` : "as read"}</button>
+                <button role="menuitem" className={item} onClick={() => { setRowMenu(null); markThreads(ids, false); }}><Mail className="w-3.5 h-3.5" /> Mark {many ? `${ids.length} as unread` : "as unread"}</button>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
