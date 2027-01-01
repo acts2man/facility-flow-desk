@@ -26,9 +26,9 @@ describe("Communications is the first collapsible sidebar group", () => {
     ]);
   });
 
-  it("keeps the same four items inside the group", () => {
+  it("holds Chat directly under Emails, then the other three items", () => {
     const items = ALL_NAV_ITEMS.filter((i) => i.group === "Communications").map((i) => i.label);
-    expect(items).toEqual(["Emails", "Contacts", "IVR System", "Call Recordings"]);
+    expect(items).toEqual(["Emails", "Chat", "Contacts", "IVR System", "Call Recordings"]);
   });
 
   it("renders first for a full-nav seat, above Alerts", () => {
