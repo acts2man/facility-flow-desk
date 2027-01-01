@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { requesterFromSender, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -104,6 +104,20 @@ async function syncRequests(payload: any) {
   return json({ success: true, filed, updated, checked: (rows || []).length, note: notes[0] || null });
 }
 
+// The sender SignWell shows: the company of the record's home (lead: target home; resident: current home).
+async function requesterFor(supa: any, source: string, ownerId: string) {
+  try {
+    const col = source === "resident" ? "assigned_facility_id" : "target_facility_id";
+    const { data: o } = await supa.from(source === "resident" ? "resident" : "lead").select(col).eq("id", ownerId).maybeSingle();
+    const fid = (o as any)?.[col];
+    if (!fid) return requesterFromSender(null);
+    const { data: f } = await supa.from("facility").select("llc_id").eq("id", fid).maybeSingle();
+    if (!f?.llc_id) return requesterFromSender(null);
+    const { data: s } = await supa.from("llc_sender").select("display_name,general_local_parts,from_address").eq("llc_id", f.llc_id).eq("is_active", true).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+    return requesterFromSender(s as any);
+  } catch { return requesterFromSender(null); }
+}
+
 // Whole packet in ONE SignWell request: several generated forms (document_ids) become one document, one signing email per
 // signer. SignWell only (PandaDoc takes one file per request); same SignWellTest / agreement guard as a single form.
 async function packetAction(action: "preview" | "send", payload: any, userId: string) {
@@ -140,7 +154,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   const spots: Record<string, string[]> = {};
   for (const r of present) spots[r] = files.flatMap((f) => addSigningTags(f.xml, { resident: true, responsible_party: true, administrator: true }).tags.filter((t) => t.role === r).map((t) => t.kind));
   const packetName = String(payload?.packet_name || "").replace(/\s+/g, " ").trim().slice(0, 120) || "Admission packet";
-  if (action === "preview") return json({ success: true, document_name: packetName, forms: rows.map((r: any) => String(r.document_name || "Form")), roles_present: present, spots });
+  if (action === "preview") return json({ success: true, document_name: packetName, forms: rows.map((r: any) => String(r.document_name || "Form")), roles_present: present, spots, choices: files.reduce((n, f) => n + addChoiceTags(f.xml, [{ role: "resident", name: "x", email: "x@x.x" } as any]).groups.length, 0), blank_staff_choices: files.flatMap((f) => blankStaffChoices(f.xml).map((c) => `${String(f.row.document_name || "Form")}: ${c}`)) });
   if (present.length === 0) return json({ success: false, error: "These forms have no signature spots to sign." });
 
   const cleaned = cleanRecipients(payload?.recipients);
@@ -153,14 +167,18 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   const assigned: Partial<Record<SignerRole, boolean>> = {};
   for (const r of cleaned.recipients) assigned[r.role] = true;
   const fmt = signwellFormat(cleaned.recipients);
+  const checkboxGroups: any[] = [];
   const outFiles = files.map((f, i) => {
     const tagged = addSigningTags(f.xml, assigned, fmt);
-    f.zip.file("word/document.xml", hideTagText(tagged.xml));
+    const choices = addChoiceTags(tagged.xml, cleaned.recipients, `f${i + 1}`);
+    const gaps = addGapTags(choices.xml, cleaned.recipients, `f${i + 1}`);
+    checkboxGroups.push(...choices.groups, ...gaps.groups);
+    f.zip.file("word/document.xml", hideTagText(gaps.xml));
     const bytes = f.zip.generate({ type: "uint8array" }) as Uint8Array;
     return { name: packetFileName(i, String(f.row.document_name || f.row.form || "form")), base64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
   });
   const body = buildSignwellPacketBody(packetName, outFiles, cleaned.recipients,
-    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") } });
+    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") }, checkboxGroups, requester: await requesterFor(supa, source, ownerId) });
   const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
   const swId = String(made.body.id);
@@ -221,7 +239,7 @@ Deno.serve(async (req) => {
     const present = SIGN_ORDER.filter((r) => all.tags.some((t) => t.role === r));
     const spots = Object.fromEntries(present.map((r) => [r, all.tags.filter((t) => t.role === r).map((t) => t.kind)]));
     const docName = String(row.document_name || "Admission form");
-    if (action === "preview") return json({ success: true, document_name: docName, roles_present: present, spots });
+    if (action === "preview") return json({ success: true, document_name: docName, roles_present: present, spots, choices: addChoiceTags(xml, [{ role: "resident", name: "x", email: "x@x.x" }]).groups.length, blank_staff_choices: blankStaffChoices(xml) });
     if (present.length === 0) return json({ success: false, error: "This form has no signature spots to sign." });
 
     // 3. Recipients, and the key.
@@ -247,12 +265,15 @@ Deno.serve(async (req) => {
     const assigned: Partial<Record<SignerRole, boolean>> = {};
     for (const r of cleaned.recipients) assigned[r.role] = true;
     const tagged = addSigningTags(xml, assigned, provider === "signwell" ? signwellFormat(cleaned.recipients) : undefined);
-    zip.file("word/document.xml", provider === "signwell" ? hideTagText(tagged.xml) : tagged.xml);
+    const choices = provider === "signwell" ? addChoiceTags(tagged.xml, cleaned.recipients) : { xml: tagged.xml, groups: [] as any[] };
+    const gaps = provider === "signwell" ? addGapTags(choices.xml, cleaned.recipients) : { xml: choices.xml, groups: [] as any[], texts: 0 };
+    choices.groups.push(...gaps.groups);
+    zip.file("word/document.xml", provider === "signwell" ? hideTagText(gaps.xml) : tagged.xml);
     const bytes = zip.generate({ type: "uint8array" }) as Uint8Array;
     if (provider === "signwell") {
       // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.
       const body = buildSignwellBody(docName, `${docId}.docx`, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")), cleaned.recipients,
-        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId } });
+        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId }, checkboxGroups: choices.groups, requester: await requesterFor(supa, source, String(row[ownerCol] ?? "")) });
       const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
       const swId = String(made.body.id);

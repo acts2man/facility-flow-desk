@@ -66,3 +66,53 @@ describe("signwell packet", () => {
     expect(packetFileName(11, "")).toBe("12-form.docx");
   });
 });
+
+describe("signwell choices", () => {
+  const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const blank = para("☐ accept") + para("☐ decline");
+  it("turns a blank accept/decline pair into one pick-one group for the resident", async () => {
+    const { addChoiceTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const r = addChoiceTags(blank, people, "f1");
+    expect(r.groups).toHaveLength(1);
+    expect(r.groups[0]).toMatchObject({ recipient_id: "1", validation: "exact", exact_value: 1, required: true, checkbox_ids: ["f1_choice1_accept", "f1_choice1_decline"] });
+    expect(r.xml).toContain("{{checkbox:1:y:f1_choice1_accept}}");
+    expect(r.xml).not.toContain("☐");
+  });
+  it("leaves a pair staff already ticked alone", async () => {
+    const { addChoiceTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const r = addChoiceTags(para("☒ accept") + para("☐ decline"), people);
+    expect(r.groups).toHaveLength(0);
+  });
+  it("warns about blank staff boxes", async () => {
+    const { blankStaffChoices } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    expect(blankStaffChoices(para("☐ Single room") + para("☐ Double room"))).toEqual(["Room type"]);
+    expect(blankStaffChoices(para("☒ Single room") + para("☐ Double room"))).toEqual([]);
+  });
+});
+
+describe("signwell gaps", () => {
+  const para = (t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  it("makes blank room type, ADL and notice fields fillable, and leaves filled ones alone", async () => {
+    const { addGapTags } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    const xml = para("☐ Single (private) room") + para("☐ Double (shared) room") + para("Email for notices: ________") + para("Mailing address for notices: typed address");
+    const r = addGapTags(xml, people, "f1");
+    expect(r.groups[0]).toMatchObject({ recipient_id: "2", validation: "maximum", max_value: 1, required: false });
+    expect(r.xml).toContain("{{checkbox:2:n:f1_room1}}");
+    expect(r.xml).toContain("{{text:1:n:f1_notice_email}}");
+    expect(r.texts).toBe(1);
+    const done = addGapTags(para("☒ Single (private) room") + para("☐ Double (shared) room"), people);
+    expect(done.groups).toHaveLength(0);
+  });
+});
+
+describe("signwell sender name", () => {
+  it("uses the company name and general address, else the fallback", async () => {
+    const { requesterFromSender, buildSignwellPacketBody } = await import("../../../supabase/functions/_shared/signwellSend.ts");
+    expect(requesterFromSender({ display_name: " Test Homes LLC ", general_local_parts: ["info"], from_address: "x@testhomes.example" })).toEqual({ name: "Test Homes LLC", email: "info@testhomes.example" });
+    expect(requesterFromSender({ display_name: "Test Homes LLC", general_local_parts: [], from_address: "pending" })).toEqual({ name: "Test Homes LLC" });
+    expect(requesterFromSender(null).name).toBe("Sacramento Senior Care");
+    const b = buildSignwellPacketBody("n", [], people, { testMode: true, message: "m", metadata: {}, requester: { name: "A", email: "a@b.co" } });
+    expect(b.custom_requester_name).toBe("A");
+    expect(b.custom_requester_email).toBe("a@b.co");
+  });
+});

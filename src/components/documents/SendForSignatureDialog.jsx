@@ -65,6 +65,8 @@ export default function SendForSignatureDialog({ open, onClose, source, document
               Fill in each person who signs. Anyone left blank is skipped, and their spots stay blank lines on the form.
               They sign in this order: resident, responsible party, administrator.
             </p>
+            {info.choices > 0 && <p className="text-xs text-muted-foreground">The resident must pick accept or decline ({info.choices} choice{info.choices === 1 ? "" : "s"}) while signing.</p>}
+            {info.blank_staff_choices?.length > 0 && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">Still blank: {info.blank_staff_choices.join("; ")}. The administrator can fill the boxes in while signing, and the resident the notice email and address. Fill them in Packet details first if you already know them.</p>}
             {info.roles_present.map((role) => (
               <div key={role} className="border rounded-md p-2 space-y-1">
                 <p className="text-sm font-medium">{ROLE_LABEL[role]} <span className="text-xs font-normal text-muted-foreground">({[...new Set(info.spots[role])].map((k) => KIND_LABEL[k]).join(", ")})</span></p>
