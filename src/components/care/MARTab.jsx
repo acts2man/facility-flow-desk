@@ -372,7 +372,7 @@ function MedicationRow({ med, residentId, canManage, canEditMed }) {
       )}
 
       <LogAdminDialog open={logOpen} onOpenChange={setLogOpen} medicationId={med.id} residentId={residentId} />
-      {canManage && (
+      {canEditMed && (
         <MedicationEditDialog open={editOpen} onOpenChange={setEditOpen} med={med} residentId={residentId} />
       )}
     </Card>
@@ -385,8 +385,8 @@ export default function MARTab({ residentId }) {
   // Permission gates use the REAL identity, never the impersonated one.
   const { actualUser, actualFunctionalRole } = useAuth();
   const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
-  // Administrator Overseer may edit a medication (the database records who and when) but never delete.
-  // Phase 1 (owner decision 2026-12-02): the overseer's MAR tab is view-only until the medication tables are locked (PR C).
+  // Administrator Overseer may add and edit medications for residents in her own and covered homes (owner decision 2027-01-01;
+  // the database enforces the homes and records who, when and the old values). She never deletes one and never logs a dose.
   const isOverseer = actualFunctionalRole === "home_overseer";
   const canEditMed = canManage || (isOverseer && canOverseerEditMar());
   const canAddMed = !isOverseer || canOverseerEditMar();
