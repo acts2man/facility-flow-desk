@@ -1265,7 +1265,7 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   show it as "+$2.00 per day increase" (`formatApprovalAsk`). Approving still changes nobody's pay.
 - `system_alert` is the alert feed (readable by every signed-in login, so never put private detail in it).
   `refresh_compliance_alerts` (14:00 UTC) raises compliance alerts; `promote_alerts_to_tasks` (15:45) turns allow-listed
-  alert types into tasks; `send-alert-task-emails` (15:50) emails a digest.
+  alert types into tasks; `send-alert-task-emails` (15:50) emails a count ("You have 3 new tasks. Open the CRM."), no titles.
 - **Task alerts clear themselves (since 2026-12-24, migration `20261224164300`).** Task alerts carry
   `source_entity_id` = the task id. Before this only the browser (`src/lib/taskAlerts.js` `resolveTaskAlerts`) resolved
   them, so a task closed or deleted any other way left its alerts open. Triggers `trg_task_resolve_own_alerts_upd` /
@@ -1301,6 +1301,17 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
   Dec 12 to Dec 22, all single-task reminders and escalations, never the walkthrough summaries, which go first). The overflow is
   recorded as `reminder_deferred` and goes first on the next run (jobs `task-reminder-sweep-daily` and `-daily-2` to `-5`); a task
   already reminded today is skipped, so a repeat run never double-sends. Failures are listed in `task_sweep_send_failure`.
+- **Task emails say no name, title or detail, and the same sentence goes to the phone (2026-12-31, migration `20270104051700`, owner
+  decision).** Every task email is one general sentence and a link: "You have 2 tasks due today. Open the CRM." The wording lives in
+  one file, `supabase/functions/_shared/privateTaskEmail.ts`. The sweep sends **one** email per person per run with the counts
+  (due today, overdue, other) for every task type, walkthrough tasks included. `crm-send-messages` **rebuilds** any mail on a
+  `communication_thread` whose `inbox_type` is `task` from that file, whatever the caller sent, so an old open browser tab or a new
+  caller cannot put a resident's name in a task email. The details stay on the task in the CRM. After a task email is sent,
+  `task_push_enqueue` queues the same sentence for that person's phones (active login with a phone on; the same sentence still
+  waiting is not queued twice) and `calendar-push` sends the queue on its 5-minute run (a row goes out once, never after 6 hours).
+  `task_push_queue` has row security on and no browser access; its CHECKs refuse any text that is not a general sentence and any
+  link outside `/tasks`. People turn it on with the "Phone notifications" card on the Tasks page or the calendar (same phone list).
+  Emails stay on for now. Proof: `bash scripts/verify-calendar-push-sql.sh`, `privateTaskEmail.test.ts`.
 
 ### 6.7 Communications
 

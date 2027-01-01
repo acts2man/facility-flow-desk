@@ -123,7 +123,7 @@ describe('task-reminder-sweep source', () => {
     // What this pins is that THESE two are still in it and the skip still runs before any reminder logic.
     expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\["past_due_timesheets", "birthday_heads_up"(?:, "[a-z_]+")*\]\);/);
     expect(SWEEP).toContain(SKIP_LINE);
-    expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = dayDiff(today, t.due_date)'));
+    expect(SWEEP.indexOf(SKIP_LINE)).toBeLessThan(SWEEP.indexOf('const d = t.due_date ? dayDiff(today, t.due_date)'));
     expect(SWEEP).toMatch(/escalated_at, escalated_to, task_type, source_entity_id"\)/);
     // the repo copy is the version live ran on 2026-12-04 (v53) plus the one skip: the recurring-task rules must still be in it,
     // so a hand-deploy from this file cannot drop them
@@ -173,7 +173,9 @@ function fakeDb(tasks) {
 async function runSweep(source, tasks) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-'));
   const file = path.join(dir, `sweep-${Math.random().toString(36).slice(2)}.ts`);
-  fs.writeFileSync(file, source.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;'));
+  fs.writeFileSync(file, source.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;')
+    // the sentence builder is the real one; only its path changes because the copy runs from a temp folder
+    .replace('"../_shared/privateTaskEmail.ts"', JSON.stringify(path.resolve('supabase/functions/_shared/privateTaskEmail.ts'))));
   const db = fakeDb(tasks);
   let handler;
   globalThis.__fakeCreateClient = () => db.client;
@@ -194,11 +196,11 @@ describe('task-reminder-sweep, run against a fake database', () => {
   });
   afterEach(() => { delete globalThis.__fakeCreateClient; delete globalThis.Deno; });
 
-  it('WITHOUT the skip (as live runs today) a past_due_timesheets task due today IS emailed and alerted', async () => {
+  it('WITHOUT the skip a past_due_timesheets task due today IS emailed and alerted', async () => {
     const { out, calls } = await runSweep(SWEEP.replace(SKIP_LINE, ''), [mk('t1', 'past_due_timesheets')]);
     expect(out.reminders).toBe(1);
     expect(calls.emails.length).toBe(1);
-    expect(calls.emails[0].body.subject).toMatch(/^Due today: Past-due time reports/);
+    expect(calls.emails[0].body.subject).toBe('You have 1 task due today. Open the CRM.');
     expect(calls.alerts.length).toBe(1);
     // and it never carries the description, so a name could not leak through it
     expect(JSON.stringify(calls.emails[0].body)).not.toMatch(/Okafor/);

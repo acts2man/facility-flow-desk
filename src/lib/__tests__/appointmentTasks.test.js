@@ -193,8 +193,8 @@ describe("e-mail: both types are skipped by the reminder sweep", () => {
   it("the sweep still skips a skipped type whole: no e-mail, no alert, no stamp", () => {
     expect(sweep).toContain("if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }");
   });
-  it("neither type is in the walkthrough summary path (that one is a single type)", () => {
-    expect(sweep).toContain('const WALKTHROUGH_TASK_TYPE = "walkthrough_item";');
+  it("a skipped type is left out before anything is counted", () => {
+    expect(sweep.indexOf("SKIP_SWEEP_TASK_TYPES.has(t.task_type)")).toBeLessThan(sweep.indexOf("totals.set("));
   });
 });
 

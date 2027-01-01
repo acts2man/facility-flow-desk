@@ -1,5 +1,7 @@
-// "Phone notifications" on the calendar page: turn this phone on or off, send a test. The reminders themselves are sent by
-// the server (calendar-push), the morning of an activity and one hour before it, to everyone on it who accepted.
+// "Phone notifications" on the calendar and Tasks pages: turn this phone on or off, send a test. The server (calendar-push)
+// sends them: calendar reminders the morning of an activity and one hour before it, and a general sentence for each task
+// alert ("You have 2 tasks due today. Open the CRM."). One switch covers both. hideWhenOn: the Tasks page shows the card
+// only to offer it, and drops it once this phone is on (it is turned off again on the calendar page).
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellOff, Loader2, X } from "lucide-react";
@@ -10,7 +12,7 @@ import { currentSubscription, pushStatus, sendTestNotification, turnOffNotificat
 
 const HIDE_KEY = "calendar-push-card-hidden";
 
-export default function PhoneNotificationsCard({ disabled = false }) {
+export default function PhoneNotificationsCard({ disabled = false, hideWhenOn = false }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [env] = useState(() => readEnv());
@@ -32,6 +34,7 @@ export default function PhoneNotificationsCard({ disabled = false }) {
 
   // the database refused (not a calendar seat) or the migration is not live yet: show nothing
   if (statusQ.isError) return null;
+  if (hideWhenOn && (statusQ.isLoading || hereOn === null || (hereOn && devices > 0))) return null;
   if (hidden && !hereOn) {
     return (
       <button type="button" className="text-xs text-muted-foreground underline" onClick={() => { setHidden(false); try { window.localStorage.removeItem(HIDE_KEY); } catch { /* ignore */ } }}>
@@ -64,8 +67,8 @@ export default function PhoneNotificationsCard({ disabled = false }) {
         <div className="min-w-0 flex-1">
           <div className="font-medium">Phone notifications</div>
           <div className="text-muted-foreground">
-            A notification at the top of your phone the morning of each activity you are on, and one hour before it.
-            It shows the kind of activity, the time and the place, never a resident's name. {statusQ.isSuccess && <span>({devicesLabel(devices)})</span>}
+            A notification at the top of your phone when you have tasks waiting, and before each calendar activity you are
+            on. It never shows a resident's name or what a task says. {statusQ.isSuccess && <span>({devicesLabel(devices)})</span>}
           </div>
         </div>
         {!hereOn && (

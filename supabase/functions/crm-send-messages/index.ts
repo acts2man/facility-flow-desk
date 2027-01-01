@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { privateTaskMail, TASK_FROM_NAME } from "../_shared/privateTaskEmail.ts";
 import { applyInactiveFilter, isInternalSend, splitAddrs } from "../_shared/inactiveRecipients.ts";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
 import {
@@ -203,6 +204,27 @@ Deno.serve(async (req) => {
       } catch (_) { console.log("INACTIVE_RECIPIENT_LOOKUP_FAILED"); }
     }
 
+    // ── Task mail carries no names and no details ────────────────────────────────────────────────────────
+    // Any email on a task thread, or from the Tasks sender, is rebuilt here: one general sentence and a link, no
+    // copies, no attachments (_shared/privateTaskEmail.ts). What the caller wrote is not sent and not logged, so a
+    // browser tab opened before this rule still sends only the general words.
+    let taskPath: string | null = null;
+    {
+      let isTaskMail = p.from_display_name === TASK_FROM_NAME;
+      const tid = p.thread_id ?? p.conversation_id ?? null;
+      if (!isTaskMail && tid) {
+        const { data: th, error: thErr } = await supabase.from("communication_thread").select("inbox_type").eq("id", tid).maybeSingle();
+        if (thErr) console.log("TASK_THREAD_LOOKUP_FAILED");
+        isTaskMail = th?.inbox_type === "task";
+      }
+      if (isTaskMail) {
+        const m = privateTaskMail(p.subject, p.text);
+        p.subject = m.subject; p.text = m.text; p.body_html = m.html;
+        p.cc = undefined; p.bcc = undefined; p.attachment_urls = undefined;
+        taskPath = m.path;
+      }
+    }
+
     const realTo = p.to_email ?? "";
     const split = (s?: string) =>
       s ? String(s).split(/[,;]/).map((x) => x.trim()).filter(Boolean) : undefined;
@@ -245,6 +267,17 @@ Deno.serve(async (req) => {
     });
     const sent = await r.json();
     if (!r.ok) return json({ error: "resend_failed", detail: sent });
+
+    // The same sentence on the person's phone, if they turned notifications on. The email is already out, so a problem
+    // here is only logged.
+    if (taskPath && !SANDBOX) {
+      for (const addr of splitAddrs(realTo)) {
+        try {
+          const { error: pushErr } = await supabase.rpc("task_push_enqueue", { p_email: addr, p_body: p.subject, p_url: taskPath });
+          if (pushErr) console.log("TASK_PUSH_ENQUEUE_FAILED", pushErr.message);
+        } catch (_) { console.log("TASK_PUSH_ENQUEUE_FAILED"); }
+      }
+    }
 
     const threadId = p.thread_id ?? p.conversation_id ?? null;
     if (threadId) {

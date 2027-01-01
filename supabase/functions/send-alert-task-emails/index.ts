@@ -4,12 +4,13 @@
 // 'send-alert-task-emails', 50 15 * * * UTC = 08:50 PT). Picks up every
 // system_alert that has been turned into a task but has never been emailed
 // about — task_id IS NOT NULL AND notified_at IS NULL AND resolved_at IS NULL —
-// and sends each assignee ONE digest listing all of their new tasks.
+// and sends each assignee ONE email saying how many new tasks they have. It names none
+// of them (owner rule 2026-12-31: no titles, names or details outside the CRM).
 //
 // ONE EMAIL PER PERSON, NOT PER TASK. The morning this was written there were
 // ten open ACH gaps, all resolving to the same executive director. Ten separate
-// emails is how a real deadline gets filed as noise; one email with ten lines
-// on it is a to-do list.
+// emails is how a real deadline gets filed as noise; one email saying "10 new
+// tasks" is a reason to open the list.
 //
 // INVOCATION — the established edge-function cron pattern (see
 // task-reminder-sweep / send-timesheet-reminders): verify_jwt = false,
@@ -36,6 +37,7 @@
 // recipients and all, without sending anything or stamping notified_at.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { newTasksSubject, privateTaskMail } from "../_shared/privateTaskEmail.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -47,57 +49,7 @@ const json = (b: unknown, s = 200) =>
 const FROM_EMAIL = "billing@sacseniorcarecrm.com";
 const FROM_NAME = "Sacramento Senior Care — Alerts";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
-const APP_BASE_URL = "https://sacseniorcarecrm.com";
-
-const esc = (s: unknown) =>
-  String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const taskLink = (id: string) => `${APP_BASE_URL}/tasks?task=${id}`;
-
-// Pacific calendar date (YYYY-MM-DD). All day math is PT so "days remaining"
-// against a bank cutoff is the same number the operator would count on a wall
-// calendar (CLAUDE.md §3.10) — never a UTC slice.
-function laDate(d: Date): string {
-  const p = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(d);
-  const g = (t: string) => p.find((x) => x.type === t)?.value ?? "01";
-  return `${g("year")}-${g("month")}-${g("day")}`;
-}
-// Whole-day difference (a - b) between two YYYY-MM-DD strings, via UTC midnight.
-function dayDiff(a: string, b: string): number {
-  return Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000);
-}
-function fmtDue(dateStr: string | null): string {
-  if (!dateStr) return "no due date";
-  const d = new Date(`${dateStr}T12:00:00-07:00`);
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric",
-  }).format(d);
-}
-// "3 days left" / "due today" / "2 days OVERDUE" — the phrase that decides
-// whether somebody opens the link this morning or after lunch.
-function countdown(due: string | null, today: string): string {
-  if (!due) return "";
-  const d = dayDiff(due, today);
-  if (d > 1) return `${d} days left`;
-  if (d === 1) return "1 day left";
-  if (d === 0) return "DUE TODAY";
-  if (d === -1) return "1 day OVERDUE";
-  return `${Math.abs(d)} days OVERDUE`;
-}
-
-// Alert types that carry a hard external deadline (a bank cutoff). These sort to
-// the top of every digest and lead with their countdown: missing one does not
-// mean a late task, it means somebody gets a paper check.
-const CUTOFF_TYPES = new Set(["ach_enrollment_gap"]);
-
-const SEVERITY_RANK: Record<string, number> = { critical: 3, warning: 2, info: 1 };
-
-type Row = {
-  id: string; alert_type: string | null; severity: string | null;
-  title: string | null; description: string | null; task_id: string;
-  task: { id: string; due_date: string | null; assigned_to: string | null } | null;
-};
+type Row = { id: string; task_id: string; task: { id: string; assigned_to: string | null } | null };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -116,12 +68,10 @@ Deno.serve(async (req) => {
     { auth: { persistSession: false } },
   );
 
-  const today = laDate(new Date());
-
   // Every promoted-but-unannounced alert, with the task it became.
   const { data: rows, error: qErr } = await supabase
     .from("system_alert")
-    .select("id, alert_type, severity, title, description, task_id, task:task_id(id, due_date, assigned_to)")
+    .select("id, task_id, task:task_id(id, assigned_to)")
     .not("task_id", "is", null)
     .is("notified_at", null)
     .is("resolved_at", null);
@@ -142,7 +92,7 @@ Deno.serve(async (req) => {
   }
 
   const { data: profiles } = await supabase
-    .from("user_profile").select("id, email, first_name, display_name")
+    .from("user_profile").select("id, email")
     .in("id", [...byUser.keys()]);
   const profById = new Map((profiles ?? []).map((p: any) => [p.id, p]));
 
@@ -177,65 +127,8 @@ Deno.serve(async (req) => {
       continue;   // notified_at stays null → retried tomorrow
     }
 
-    // Bank-cutoff work first, each group by soonest deadline, then by severity.
-    items.sort((a, b) => {
-      const ac = CUTOFF_TYPES.has(a.alert_type ?? "") ? 0 : 1;
-      const bc = CUTOFF_TYPES.has(b.alert_type ?? "") ? 0 : 1;
-      if (ac !== bc) return ac - bc;
-      const ad = a.task?.due_date ?? "9999-12-31";
-      const bd = b.task?.due_date ?? "9999-12-31";
-      if (ad !== bd) return ad < bd ? -1 : 1;
-      return (SEVERITY_RANK[b.severity ?? "info"] ?? 0) - (SEVERITY_RANK[a.severity ?? "info"] ?? 0);
-    });
-
-    // Subject: "9 new tasks — 1 critical". The count is of the HIGHEST severity
-    // present, which is the number that decides whether this gets opened now.
-    const topRank = Math.max(...items.map((i) => SEVERITY_RANK[i.severity ?? "info"] ?? 1));
-    const topSeverity = Object.keys(SEVERITY_RANK).find((k) => SEVERITY_RANK[k] === topRank) ?? "info";
-    const topCount = items.filter((i) => (SEVERITY_RANK[i.severity ?? "info"] ?? 1) === topRank).length;
-    const subject = `${items.length} new task${items.length === 1 ? "" : "s"} — ${topCount} ${topSeverity}`;
-
-    const who = prof?.first_name || prof?.display_name || "there";
-    const textLines: string[] = [
-      `${who},`,
-      ``,
-      `${items.length} new task${items.length === 1 ? " was" : "s were"} added to your list this morning by the system's daily checks.`,
-      ``,
-    ];
-    const htmlParts: string[] = [
-      `<p>${esc(who)},</p>`,
-      `<p>${items.length} new task${items.length === 1 ? " was" : "s were"} added to your list this morning by the system's daily checks.</p>`,
-    ];
-
-    for (const it of items) {
-      const due = it.task?.due_date ?? null;
-      const cd = countdown(due, today);
-      const isCutoff = CUTOFF_TYPES.has(it.alert_type ?? "");
-      const link = taskLink(it.task_id);
-      // The countdown leads for anything with a bank cutoff.
-      const head = isCutoff && cd ? `[BANK CUTOFF — ${cd}] ${it.title ?? "(untitled)"}` : (it.title ?? "(untitled)");
-
-      textLines.push(
-        `— ${head}`,
-        `  ${it.description ?? ""}`,                       // the detector's words, verbatim
-        `  Due ${fmtDue(due)}${cd ? ` (${cd})` : ""}`,
-        `  ${link}`,
-        ``,
-      );
-      htmlParts.push(
-        `<div style="margin:0 0 18px 0;padding:10px 0 0 0;border-top:1px solid #eee">`,
-        `<p style="margin:0 0 4px 0;font-weight:600${isCutoff ? ";color:#b91c1c" : ""}">${esc(head)}</p>`,
-        `<p style="margin:0 0 4px 0;color:#333">${esc(it.description ?? "")}</p>`,
-        `<p style="margin:0 0 4px 0;color:#666">Due ${esc(fmtDue(due))}${cd ? ` (${esc(cd)})` : ""}</p>`,
-        `<p style="margin:0"><a href="${link}">Open this task</a></p>`,
-        `</div>`,
-      );
-    }
-    textLines.push(`All of your tasks: ${APP_BASE_URL}/tasks`);
-    htmlParts.push(`<p style="margin-top:20px"><a href="${APP_BASE_URL}/tasks">All of your tasks</a></p>`);
-
-    const text = textLines.join("\n");
-    const body_html = htmlParts.join("\n");
+    // How many, and nothing else: no titles, names or deadlines in an email (the list is on the Tasks page).
+    const { subject, text, html: body_html } = privateTaskMail(newTasksSubject(items.length));
 
     if (dryRun) {
       results.push({ user_id: userId, to, subject, tasks: items.length, status: "would_send" });
@@ -244,7 +137,7 @@ Deno.serve(async (req) => {
 
     try {
       const threadId = await threadFor(userId);
-      const { error: sendErr } = await supabase.functions.invoke("crm-send-messages", {
+      const { data: sendData, error: sendErr } = await supabase.functions.invoke("crm-send-messages", {
         body: {
           type: "email",
           internal_notification: true, // internal staff mail: crm-send-messages drops inactive logins (does NOT bypass the sandbox)
@@ -260,6 +153,8 @@ Deno.serve(async (req) => {
         },
       });
       if (sendErr) throw sendErr;
+      // most refusals are a 200 with an `error` field: not sent, so not stamped
+      if (sendData?.error) throw new Error(String(sendData.error));
 
       // Only now — and only for the alerts this email actually covered.
       const { error: stampErr } = await supabase
