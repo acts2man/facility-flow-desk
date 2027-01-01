@@ -39,6 +39,7 @@ import TaxesTab from "@/components/carehome/TaxesTab";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import CompanyFilingsTab from "@/components/carehome/CompanyFilingsTab";
 import W9Tab from "@/components/carehome/W9Tab";
+import AnthemTab from "@/components/carehome/AnthemTab";
 import FacilityVisitsTab from "@/components/carehome/FacilityVisitsTab";
 import { isOfficeFacility, officeTabIds } from "@/lib/officeFacility";
 import { canUseFacilityVisits } from "@/lib/facilityVisits";
@@ -103,6 +104,7 @@ const TABS = [
   { id: "taxes",       label: "Taxes" },
   { id: "company-filings", label: "Company Filings" },
   { id: "w9", label: "W-9" },
+  { id: "anthem", label: "Anthem" },
   { id: "settings",    label: "Settings" },
 ];
 
@@ -332,7 +334,7 @@ export default function CareHomeDetail() {
   // A company office (facility_type 'office') shows only its operations / documents / filings tabs; the care-home tabs about
   // residents, staff and walkthroughs do not apply to it. Role rules above still decide which of those the person may open.
   const visibleTabIds = isOfficeFacility(facility) ? officeTabIds(roleTabIds) : roleTabIds;
-  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "w9" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id) && (t.id !== "incidents" || canViewIncidentReports(functionalRole)) && (t.id !== "taxes" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "company-filings" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "w9" || canViewFacilityOpsRecords(functionalRole)) && (t.id !== "anthem" || (isOfficeFacility(facility) && canViewFacilityOpsRecords(functionalRole))) && (t.id !== "visits" || canUseFacilityVisits(functionalRole)));
   // A stale request for the hidden old tab id lands on the new Walkthrough tab (or the first tab when that is not open to her).
   const requestedTab = activeTab === LEGACY_WALKTHROUGH_TAB ? OVERSEER_WALKTHROUGH_TAB : activeTab;
   const currentTab = visibleTabIds.includes(requestedTab) ? requestedTab : visibleTabIds[0];
@@ -547,6 +549,7 @@ export default function CareHomeDetail() {
         {currentTab === "visits" && canUseFacilityVisits(functionalRole) && <FacilityVisitsTab careHome={resolved} />}
         {currentTab === "company-filings" && canViewFacilityOpsRecords(functionalRole) && <CompanyFilingsTab careHome={resolved} />}
         {currentTab === "w9" && canViewFacilityOpsRecords(functionalRole) && <W9Tab careHome={resolved} />}
+        {currentTab === "anthem" && isOfficeFacility(facility) && canViewFacilityOpsRecords(functionalRole) && <AnthemTab careHome={resolved} />}
         {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>

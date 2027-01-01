@@ -13,7 +13,7 @@ export function isOfficeFacility(f) {
 
 // The care-home tabs an office shows, in the care-home page's own order. Everything else on that page is about
 // residents, staff, schedules or walkthroughs and does not apply to an office.
-export const OFFICE_TAB_IDS = ["operations", "facility-info", "documents", "taxes", "company-filings", "w9"];
+export const OFFICE_TAB_IDS = ["operations", "facility-info", "documents", "taxes", "company-filings", "w9", "anthem"];
 
 // Narrows the tab ids the page already decided are visible (role rules still apply) to the office tabs.
 export function officeTabIds(visibleTabIds = []) {
