@@ -3,6 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import PhoneNotificationsCard from "@/components/calendar/PhoneNotificationsCard";
 import { seesAllTasks, canSeeTask, isOwnTask, isCreatedByMe } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
@@ -376,7 +377,7 @@ export default function Tasks() {
   // `actualUser` is the REAL seat (never the impersonated one) and gates the
   // exec-only Coverage tab — same signal the server's is_exec() uses.
   const {
-    user, functionalRole, actualUser, additionalRoles = [], tabAccess = [],
+    user, functionalRole, actualUser, additionalRoles = [], tabAccess = [], isReadOnly,
   } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -2964,6 +2965,8 @@ export default function Tasks() {
           <Plus className="w-4 h-4" /> New Task
         </Button>
       </PageHeader>
+
+      {!isReadOnly && <div className="mt-2"><PhoneNotificationsCard hideWhenOn /></div>}
 
       {myCoverage.map((c) => (
         <div

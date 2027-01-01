@@ -19,6 +19,7 @@ MIG1="$(one overseer_calendar)"
 MIG2="$(one calendar_locations_invites_task_plans)"
 MIG="${MIG_OVERRIDE:-$(one calendar_push_reminders)}"
 T3="$REPO/supabase/tests/calendar_push"
+MIG4="$(one task_push_queue)"; T4="$REPO/supabase/tests/task_push_queue"   # task notifications use the same phones
 T2="$REPO/supabase/tests/calendar_round2"
 OUT="${OUT:-/dev/null}"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55564}"
@@ -53,8 +54,11 @@ RUN=(psql -h "$WORK/run" -p "$PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -
 "${RUN[@]}" -f "$T/10_checks.sql" >/dev/null   # round 1 still holds
 "${RUN[@]}" -f "$T2/20_checks.sql" >/dev/null  # round 2 still holds
 "${RUN[@]}" -f "$T3/30_checks.sql" >/dev/null
+"${RUN[@]}" -f "$MIG4" >/dev/null
+"${RUN[@]}" -f "$MIG4" >/dev/null
+"${RUN[@]}" -f "$T4/40_checks.sql" >/dev/null
 psql -h "$WORK/run" -p "$PORT" -U postgres -d postgres -X -At -c "select case when pass then 'PASS' else 'FAIL' end || ' | ' || name || case when pass then '' else '   <<< ' || coalesce(detail, '') end from t.out order by ord" | tee -a "$OUT"
 FAILS=$(psql -h "$WORK/run" -p "$PORT" -U postgres -d postgres -X -At -c "select count(*) from t.out where not pass")
 TOTAL=$(psql -h "$WORK/run" -p "$PORT" -U postgres -d postgres -X -At -c "select count(*) from t.out")
-say ""; say "CALENDAR PUSH (round 1 + round 2 + notification checks): $TOTAL checks, $FAILS failed"
+say ""; say "CALENDAR PUSH (round 1 + round 2 + notification + task notification checks): $TOTAL checks, $FAILS failed"
 [ "$FAILS" = 0 ]

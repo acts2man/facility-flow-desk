@@ -1,4 +1,5 @@
 // calendar-push: the rules, kept apart from the network so they can be tested (rules.test.ts).
+import { isPrivateSubject } from "../_shared/privateTaskEmail.ts";
 
 export type Device = { id: string; endpoint: string; p256dh: string; auth: string };
 export type DueReminder = {
@@ -31,10 +32,19 @@ export function payloadFor(r: Pick<DueReminder, "entry_id" | "kind" | "starts_at
   });
 }
 
+export type TaskPush = { id: string; user_id: string; body: string; url: string; devices: Device[] | null };
+
+// A task notification: one of the general sentences from privateTaskEmail.ts, or nothing at all.
+export function taskPayload(t: Pick<TaskPush, "id" | "body" | "url">): string | null {
+  if (!isPrivateSubject(t.body)) return null;
+  const url = safeUrl(t.url);
+  return JSON.stringify({ title: "Tasks", body: t.body, url: url.startsWith("/tasks") ? url : "/tasks", tag: `task-${t.id}` });
+}
+
 export function testPayload(): string {
   return JSON.stringify({
-    title: "Calendar notifications are on",
-    body: "This is a test. Reminders come the morning of an activity and one hour before it.",
+    title: "Phone notifications are on",
+    body: "This is a test. Task alerts and calendar reminders will show here.",
     url: "/my-calendar", tag: "cal-test",
   });
 }

@@ -37,32 +37,25 @@
 // 2026-12-08. The tasks carry no system_alert, so nothing else e-mails them: she sees them in
 // her own queue. See SKIP_SWEEP_TASK_TYPES below and docs/APPOINTMENT_OVERSEER_TASKS.md.
 //
-// WALKTHROUGH TASKS (task_type 'walkthrough_item') are created in bulk (one per checklist
-// item), so a person can hold 79 of them. They are NOT emailed one by one: every walkthrough
-// task that is due a reminder (or an escalation) today is grouped into ONE summary email per
-// recipient. Same day rules, same per-task bookkeeping (alert, reminder_stage /
-// last_reminder_at, task_event) as every other type; only the email is combined. A summary
-// that fails to send stamps nothing, so the next run tries again. Every other task type is
-// handled exactly as before.
+// ONE EMAIL PER PERSON PER RUN, COUNTS ONLY (owner rule 2026-12-31). Every task that is due a reminder or an escalation
+// today is grouped by recipient and sent as one general sentence ("You have 3 tasks overdue and 2 tasks due today.
+// Open the CRM."). No title, home, name or "done when" leaves the CRM. Overdue and due today are the person's own open
+// totals, so the numbers match their Tasks page. The day rules and the per-task bookkeeping (in-app alert,
+// reminder_stage / last_reminder_at, task_event) are as before. An email that fails to send stamps nothing, so the next
+// run tries again. crm-send-messages also queues the same sentence for the person's phone.
 //
-// FAILED-SEND LOG (table task_sweep_send_failure): each email that fails to send (single-task reminder, walkthrough summary,
-// escalation) is recorded with who it was for, the task and the scrubbed error text. It only records; who is emailed, what is
-// retried and what is stamped "reminded" are unchanged, and a failed log insert never stops the sweep.
-// VERSION NOTE (live read 2026-12-11): the deployed function IS version 54 (deployed by hand). Any note below that says 54 is not
-// deployed predates that. This file is main's copy plus the failed-send log, and has no version number until it is deployed.
+// FAILED-SEND LOG (table task_sweep_send_failure): each email that fails to send is recorded with who it was for and the
+// scrubbed error text, under kind 'walkthrough_digest' (the table's existing name for a combined email). It only records;
+// a failed log insert never stops the sweep.
 //
 // SAFETY: at most MAX_EMAILS_PER_RUN emails per run (a body field may only LOWER it). A
 // reminder or escalation that would go over the cap is skipped whole (no alert, no stamp), so
 // the next run retries it. dry_run:true sends and writes nothing; with dry_run a request may
 // also pass as_of:"YYYY-MM-DD" to see what a later day would send (ignored on a real run).
 //
-// Version 55 (not deployed until someone deploys it by hand). Version 54 IS live (deployed
-// 2026-12-08 17:10 UTC, after the last commit to this file that day): v53 plus the
-// SKIP_SWEEP_TASK_TYPES set and the check at the top of the loop, plus the walkthrough summary
-// email, the email cap and as_of. v55 adds the two appointment task types to that skip set and
-// changes nothing else. Deploy it BEFORE the overseer_rule switch appointment_tasks_enabled is
-// turned on.
+// This function is declared in supabase/config.toml, so a merge to main deploys it.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { countsSubject, privateTaskMail } from "../_shared/privateTaskEmail.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
@@ -73,9 +66,7 @@ const FROM_EMAIL = "support@sacseniorcarecrm.com";
 const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);
 // Task types the sweep never reminds or escalates (no email, no alert, no update).
 const SKIP_SWEEP_TASK_TYPES = new Set<string>(["past_due_timesheets", "birthday_heads_up", "appointment_prep", "appointment_followup"]);
-// Bulk-created checklist tasks: one summary email per person instead of one email per task.
-const WALKTHROUGH_TASK_TYPE = "walkthrough_item";
-// Never more than this many emails in one run (reminders, escalations and summaries together).
+// Never more than this many emails in one run.
 // MEASURED 2026-12-23: after exactly 30 crm-send-messages calls inside ONE invocation, every further
 // sb.functions.invoke call failed at once with "Failed to send a request to the Edge Function" (30 calls got through
 // on each of Dec 18, 21 and 22; the rest never reached crm-send-messages). So one run stays under that ceiling
@@ -88,81 +79,20 @@ const SWEEP_ISSUE_ALERT = "task_sweep_issue";
 const SWEEP_ISSUE_ROLE = "app_manager"; // the owner seat; the alert is in-app only, never emailed
 const FROM_NAME = "Sacramento Senior Care — Tasks";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
-const APP = "https://sacseniorcarecrm.com";
-
-const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const link = (id: string) => `${APP}/tasks?task=${id}`;
-
-// Escape, then turn any bare http(s) URL into a real clickable anchor. The
-// plain-text part of the email keeps the raw URL, so both halves work.
-const htmlLine = (l: string) =>
-  esc(l).replace(
-    /(https?:\/\/[^\s<]+)/g,
-    '<a href="$1" style="color:#2563eb;text-decoration:underline">$1</a>',
-  );
-const linesToHtml = (lines: string[]) => lines.map((l) => `<p>${htmlLine(l)}</p>`).join("\n");
 
 const laDate = (d: Date) => { const p = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d); const g = (t: string) => p.find(x => x.type === t)?.value ?? "01"; return `${g("year")}-${g("month")}-${g("day")}`; };
 const dayDiff = (a: string, b: string) => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000);
-const fmtDue = (s: string | null) => s ? new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${s}T12:00:00-07:00`)) : "no due date";
-
-const fmtShort = (s: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${s}T12:00:00-07:00`));
-const fmtWeekday = (s: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long" }).format(new Date(`${s}T12:00:00-07:00`));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-// ── walkthrough summary email (pure; no database, no clock) ──────────────────────────────────
-type WtItem = { id: string; title: string; due: string; d: number; high: boolean; stage: string; assigneeId: string | null; home: string };
-// High priority first, then the earliest due date, then title (stable for a repeat run).
-const wtSort = (a: WtItem, b: WtItem) =>
-  (b.high ? 1 : 0) - (a.high ? 1 : 0) || a.due.localeCompare(b.due) || a.title.localeCompare(b.title) || a.home.localeCompare(b.home) || a.id.localeCompare(b.id);
-
-const wtSubject = (rem: WtItem[], esc: WtItem[]) => {
-  if (!rem.length) return `Escalation: ${plural(esc.length, "overdue walkthrough task")}`;
-  const n = plural(rem.length, "walkthrough task");
-  if (new Set(rem.map((i) => i.due)).size === 1) {
-    const { d, due } = rem[0];
-    if (d < 0) return `You have ${n} due ${fmtWeekday(due)}`;
-    if (d === 0) return `You have ${n} due today`;
-    return `You have ${n} overdue (was due ${fmtShort(due)})`;
-  }
-  return `You have ${n} that need attention`;
-};
-const wtDueText = (i: WtItem) => (i.d < 0 ? `due ${fmtShort(i.due)}` : i.d === 0 ? "due today" : `was due ${fmtShort(i.due)} (${plural(i.d, "day")} overdue)`);
-
-// Only the item label, the home name, the due date and a link: no resident, no description, no "done when".
-const wtHome = (i: WtItem) => (i.home ? ` — ${clip(i.home, 80)}` : "");
-const wtBody = (first: string, uid: string, rem: WtItem[], esc: WtItem[], names: Map<string, string>) => {
-  const intro: string[] = [`Hi ${first},`];
-  const blocks: { heading: string; lines: string[] }[] = [];
-  if (rem.length) {
-    const hi = rem.filter((i) => i.high).length;
-    blocks.push({
-      heading: `Here ${rem.length === 1 ? "is" : "are"} your ${plural(rem.length, "walkthrough task")}${hi ? ` (${hi} high priority, listed first)` : ""}:`,
-      lines: rem.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)}${wtHome(i)} — ${wtDueText(i)} — ${link(i.id)}`),
-    });
-  }
-  if (esc.length) {
-    blocks.push({
-      heading: `${plural(esc.length, "overdue walkthrough task")} you review or assigned and ${esc.length === 1 ? "has" : "have"} not been completed:`,
-      lines: esc.map((i) => `${i.high ? "HIGH PRIORITY — " : ""}${clip(i.title, 200)}${wtHome(i)} — ${wtDueText(i)}${i.assigneeId && i.assigneeId !== uid ? ` — assignee: ${names.get(i.assigneeId) || "someone"}` : ""} — ${link(i.id)}`),
-    });
-  }
-  const tail = `Open all your tasks: ${APP}/tasks`;
-  const text = [...intro, ...blocks.map((b) => `${b.heading}\n${b.lines.map((l) => `• ${l}`).join("\n")}`), tail].join("\n\n");
-  const html = [...intro.map((l) => `<p>${htmlLine(l)}</p>`),
-    ...blocks.map((b) => `<p>${htmlLine(b.heading)}</p>\n<ul>\n${b.lines.map((l) => `<li>${htmlLine(l)}</li>`).join("\n")}\n</ul>`),
-    `<p>${htmlLine(tail)}</p>`].join("\n");
-  return { text, html };
-};
+type DueItem = { id: string; title: string; d: number; stage: string };
 
 const isReminderDay = (p: string, d: number) => p === "high" ? (d === -3 || d === -1 || d >= 0) : p === "low" ? (d >= 0 && d % 3 === 0) : (d >= -2 && d % 2 === 0);
 const stageFor = (d: number) => d <= -3 ? "t_minus_3" : d === -2 ? "t_minus_2" : d === -1 ? "t_minus_1" : d === 0 ? "due" : "overdue";
 const escalateAt = (p: string) => p === "high" ? 1 : p === "low" ? 5 : 3;
 
 // ── send-failure log (table task_sweep_send_failure) ─────────────────────────────────────────
-// Every email that fails to send is recorded: who it was for, which task (none for a walkthrough summary), and why. It only
-// RECORDS; who is emailed, what is retried and what is stamped "reminded" are decided elsewhere and are unchanged.
+// Every email that fails to send is recorded: who it was for and why. It only RECORDS; who is emailed,
+// what is retried and what is stamped "reminded" are decided elsewhere.
 const SEND_FAILURE_TABLE = "task_sweep_send_failure";
 const ERROR_TEXT_MAX = 500;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -198,7 +128,7 @@ Deno.serve(async (req) => {
   const now = new Date(), nowIso = now.toISOString(), today = asOf ?? laDate(now);
 
   const { data: tasks, error } = await sb.from("task")
-    .select("id, title, acceptance_criteria, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to, task_type, source_entity_id")
+    .select("id, title, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to, task_type, source_entity_id")
     .in("status", ["pending", "rework"]);
   if (error) return json({ ok: false, error: error.message }, 500);
 
@@ -247,62 +177,17 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Home name for each walkthrough task (the same item label repeats at every home). Name only.
-  const homeByTask = new Map<string, string>();
-  let homeError: string | null = null;
-  if (((tasks ?? []) as any[]).some((t) => t.task_type === WALKTHROUGH_TASK_TYPE)) {
-    const { data: wf, error: wErr } = await sb.from("task").select("id, facility_id").eq("task_type", WALKTHROUGH_TASK_TYPE).in("status", ["pending", "rework"]);
-    const fids = [...new Set(((wf ?? []) as any[]).map((r) => r.facility_id).filter(Boolean).map(String))];
-    let fErr: any = null;
-    const nameById = new Map<string, string>();
-    for (let k = 0; k < fids.length; k += 100) {
-      const { data: fr, error: e2 } = await sb.from("facility").select("id, name").in("id", fids.slice(k, k + 100));
-      if (e2) fErr = e2;
-      for (const f of (fr ?? []) as any[]) if (f.name) nameById.set(String(f.id), String(f.name).trim());
-    }
-    if (wErr || fErr) homeError = (wErr ?? fErr).message;
-    for (const r of (wf ?? []) as any[]) { const n = r.facility_id ? nameById.get(String(r.facility_id)) : null; if (n) homeByTask.set(r.id, n); }
-  }
-
-  const pCache = new Map<string, { email: string | null; first: string | null; active?: boolean }>();
-  const tCache = new Map<string, string | null>();
+  const pCache = new Map<string, { email: string | null; active: boolean }>();
 
   const profile = async (id: string) => {
     if (pCache.has(id)) return pCache.get(id)!;
-    let out = { email: null as string | null, first: null as string | null, active: false };
+    let out = { email: null as string | null, active: false };
     try {
-      const { data } = await sb.from("user_profile").select("email, first_name, display_name, is_active").eq("id", id).maybeSingle();
+      const { data } = await sb.from("user_profile").select("email, is_active").eq("id", id).maybeSingle();
       // an inactive login gets no reminder email (crm-send-messages also refuses it)
-      if (data && data.is_active === true) out = { active: true, email: data.email ?? null, first: data.first_name || (data.display_name ? String(data.display_name).split(" ")[0] : null) || (data.email ? String(data.email).split("@")[0] : null) };
+      if (data && data.is_active === true) out = { active: true, email: data.email ?? null };
     } catch (_) {}
     pCache.set(id, out); return out;
-  };
-
-  const threadFor = async (t: any) => {
-    if (tCache.has(t.id)) return tCache.get(t.id)!;
-    const key = `task_${t.id}`; let id: string | null = null;
-    try {
-      const { data: ex } = await sb.from("communication_thread").select("id").eq("external_thread_key", key).maybeSingle();
-      if (ex?.id) id = ex.id;
-      else { const { data: cr } = await sb.from("communication_thread").insert({ external_thread_key: key, inbox_type: "task", source_channel: "system", subject: t.title || "Task", status: "open", last_message_at: nowIso }).select("id").maybeSingle(); id = cr?.id ?? null; }
-    } catch (_) {}
-    tCache.set(t.id, id); return id;
-  };
-
-  // Returns null on success, else the reason. The caller only COUNTS a failure; what it stamps is unchanged.
-  const sendEmail = async (t: any, to: string, subject: string, lines: string[]): Promise<string | null> => {
-    const threadId = await threadFor(t);
-    try {
-      const { data, error: sendErr } = await sb.functions.invoke("crm-send-messages", { body: {
-        type: "email", to_email: to, from_email: FROM_EMAIL, from_display_name: FROM_NAME,
-        reply_to_email: REPLY_TO, thread_id: threadId || undefined, conversation_id: threadId || undefined,
-        subject, text: lines.join("\n\n"), body_html: linesToHtml(lines),
-        bypass_sandbox: true, // internal staff notification — never sandbox-redirect
-      } });
-      if (sendErr) return String((sendErr as any).message ?? sendErr);
-      if (data && (data as any).error) return String((data as any).error);
-      return null;
-    } catch (e) { return String(e); }
   };
 
   const ensureAlert = async (o: any) => {
@@ -324,7 +209,7 @@ Deno.serve(async (req) => {
 
   const results: any[] = [];
   let reminders = 0, escalations = 0, skipped = 0, recurringSkipped = 0;
-  let emailsPlanned = 0, capped = 0, sendFailed = 0, walkthroughEmails = 0, sendFailedWalkthrough = 0, deferredNow = 0;
+  let emailsPlanned = 0, capped = 0, sendFailed = 0, deferredNow = 0;
   const deferErrors: string[] = [];
   let failuresLogged = 0;
   const failureLogErrors: string[] = [];
@@ -343,15 +228,15 @@ Deno.serve(async (req) => {
 
   // Record one failed email BEFORE the sweep moves on. Its own try/catch: if this insert fails (table missing, database down) the
   // sweep carries on exactly as before and the existing alert still fires. Dry runs send nothing, so they write nothing.
-  const logSendFailure = async (kind: "single_task" | "walkthrough_digest" | "escalation", taskId: string | null, recipientId: string, reason: string) => {
+  const logSendFailure = async (recipientId: string, reason: string) => {
     if (dryRun) return;
     try {
-      const { error: lErr } = await sb.from(SEND_FAILURE_TABLE).insert({ run_at: nowIso, kind, task_id: taskId, recipient_user_id: recipientId, error_text: scrubErrorText(reason) });
+      const { error: lErr } = await sb.from(SEND_FAILURE_TABLE).insert({ run_at: nowIso, kind: "walkthrough_digest", task_id: null, recipient_user_id: recipientId, error_text: scrubErrorText(reason) });
       if (lErr) failureLogErrors.push(String(lErr.message ?? lErr)); else failuresLogged++;
     } catch (e) { failureLogErrors.push(String(e)); }
   };
 
-  // One email through crm-send-messages for a summary. Returns null on success, else the reason.
+  // One email through crm-send-messages. Returns null on success, else the reason.
   const sendDigest = async (threadKey: string, to: string, subject: string, text: string, html: string): Promise<string | null> => {
     let threadId: string | null = null;
     try {
@@ -373,51 +258,59 @@ Deno.serve(async (req) => {
     } catch (e) { return String(e); }
   };
 
-  // ── WALKTHROUGH TASKS: one summary email per person (runs first, so the cap never starves it) ──
-  const wtTasks = ((tasks ?? []) as any[]).filter((t) => t.task_type === WALKTHROUGH_TASK_TYPE);
-  const wtGroups = new Map<string, { rem: WtItem[]; esc: WtItem[]; def: number }>();
-  const wtById = new Map<string, any>();
-  const wtGroup = (uid: string) => { let g = wtGroups.get(uid); if (!g) { g = { rem: [], esc: [], def: 0 }; wtGroups.set(uid, g); } return g; };
-  for (const t of wtTasks) {
-    if (!t.due_date) { skipped++; continue; }
-    const wd = dayDiff(today, t.due_date); // days past due (negative = days before)
-    const prio = t.priority || "normal";
-    const item: WtItem = { id: t.id, title: t.title || "Task", due: t.due_date, d: wd, high: prio === "high", stage: stageFor(wd), assigneeId: t.assigned_to ?? null, home: homeByTask.get(t.id) ?? "" };
-    wtById.set(t.id, t);
-    if ((isReminderDay(prio, wd) || deferredSet.has(t.id)) && t.assigned_to) {
-      const firedToday = t.last_reminder_at && laDate(new Date(t.last_reminder_at)) === today && t.reminder_stage === item.stage;
-      if (firedToday) skipped++; else { const g = wtGroup(t.assigned_to); g.rem.push(item); if (deferredSet.has(t.id)) g.def++; }
+  // ── Group everything by the person it goes to ──
+  type Group = { rem: DueItem[]; esc: DueItem[]; def: number };
+  const groups = new Map<string, Group>();
+  const group = (uid: string) => { let g = groups.get(uid); if (!g) { g = { rem: [], esc: [], def: 0 }; groups.set(uid, g); } return g; };
+  // The person's own open tasks that are late or due today, whether or not today is a reminder day for each of them.
+  const totals = new Map<string, { overdue: number; dueToday: number }>();
+  for (const t of (tasks ?? []) as any[]) {
+    if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }
+    const d = t.due_date ? dayDiff(today, t.due_date) : null; // days past due (negative = days before)
+    if (d !== null && d >= 0 && t.assigned_to) {
+      const c = totals.get(t.assigned_to) ?? { overdue: 0, dueToday: 0 };
+      if (d > 0) c.overdue++; else c.dueToday++;
+      totals.set(t.assigned_to, c);
     }
-    if (wd >= escalateAt(prio) && !t.escalated_at) {
+    if (t.task_type === "recurring_task") {
+      const cadence = cadenceByOcc.get(String(t.source_entity_id)) ?? "";
+      if (recurringError || !todayIsWorkDay || !REMINDED_CADENCES.has(cadence)) { recurringSkipped++; continue; }
+    }
+    if (d === null) { skipped++; continue; }
+    const prio = t.priority || "normal";
+    const item: DueItem = { id: t.id, title: t.title || "Task", d, stage: stageFor(d) };
+    if ((isReminderDay(prio, d) || deferredSet.has(t.id)) && t.assigned_to) {
+      const firedToday = t.last_reminder_at && laDate(new Date(t.last_reminder_at)) === today && t.reminder_stage === item.stage;
+      if (firedToday) skipped++; else { const g = group(t.assigned_to); g.rem.push(item); if (deferredSet.has(t.id)) g.def++; }
+    }
+    if (d >= escalateAt(prio) && !t.escalated_at) {
       const target = t.reviewer_id || t.assigned_by;
-      if (target) wtGroup(target).esc.push(item);
+      if (target) group(target).esc.push(item);
     }
   }
-  const wtOrder = [...wtGroups.entries()].sort((a, b) => (b[1].def > 0 ? 1 : 0) - (a[1].def > 0 ? 1 : 0) || (b[1].rem.length + b[1].esc.length) - (a[1].rem.length + a[1].esc.length) || a[0].localeCompare(b[0]));
-  for (const [uid, g] of wtOrder) {
-    const rem = g.rem.sort(wtSort), esc = g.esc.sort(wtSort);
+
+  // ── One email per person. Anyone an earlier run held back goes first, then the longest lists ──
+  const order = [...groups.entries()].sort((a, b) => (b[1].def > 0 ? 1 : 0) - (a[1].def > 0 ? 1 : 0) || (b[1].rem.length + b[1].esc.length) - (a[1].rem.length + a[1].esc.length) || a[0].localeCompare(b[0]));
+  for (const [uid, { rem, esc }] of order) {
     const rec = await profile(uid);
-    const names = new Map<string, string>();
-    for (const i of esc) if (i.assigneeId && !names.has(i.assigneeId)) names.set(i.assigneeId, (await profile(i.assigneeId)).first || "");
-    const subject = wtSubject(rem, esc);
-    const { text, html } = wtBody(rec.first || "there", uid, rem, esc, names);
-    const entry: any = { kind: "walkthrough_summary", to: rec.email, name: rec.first, subject, reminder_tasks: rem.length, escalation_tasks: esc.length };
+    const own = rem.length ? totals.get(uid) : undefined; // only an escalation today: say only that
+    const mail = privateTaskMail(countsSubject({ overdue: own?.overdue, dueToday: own?.dueToday, dueSoon: rem.filter((i) => i.d < 0).length, followUp: esc.length }));
+    const entry: any = { kind: "summary", user_id: uid, to: rec.email, subject: mail.subject, reminder_tasks: rem.length, escalation_tasks: esc.length };
     if (rec.email && emailsPlanned >= emailCap) {
       capped++;
       await deferTasks(rem.map((i) => i.id)); // escalations need no marker: they are tried again every run
       results.push({ ...entry, capped: true, deferred_tasks: rem.length });
       continue;
     }
-    if (rec.email) { emailsPlanned++; walkthroughEmails++; }
-    if (dryRun) { results.push({ ...entry, would_send: !!rec.email, body: text }); reminders += rem.length; escalations += esc.length; continue; }
+    if (rec.email) emailsPlanned++;
+    if (dryRun) { results.push({ ...entry, would_send: !!rec.email, body: mail.text }); reminders += rem.length; escalations += esc.length; continue; }
 
     if (rec.email) {
-      const failure = await sendDigest(`task_digest_walkthrough_${uid}_${today}`, rec.email, subject, text, html);
-      if (failure) { sendFailed++; sendFailedWalkthrough++; await logSendFailure("walkthrough_digest", null, uid, failure); results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries
+      const failure = await sendDigest(`task_digest_${uid}_${today}`, rec.email, mail.subject, mail.text, mail.html);
+      if (failure) { sendFailed++; await logSendFailure(uid, failure); results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: the next run retries
     }
-    // Per-task bookkeeping is the same as for any other task, only the email was combined.
+    // Per-task bookkeeping. The in-app alerts keep the titles: they are inside the CRM.
     for (const i of rem) {
-      // Same alert the one-email-per-task path writes (type, severity, title, description, context key).
       const lead = i.d > 0 ? "This task is overdue." : i.d === 0 ? "This task is due today." : "A heads-up on an upcoming task.";
       await ensureAlert({ taskId: i.id, alertType: i.d > 0 ? "task_overdue" : "task_reminder", severity: i.d >= 0 ? "warning" : "info", assignedTo: uid,
         title: i.d > 0 ? `Overdue task: ${i.title}` : i.d === 0 ? `Due today: ${i.title}` : `Upcoming task: ${i.title}`, description: lead, contextKey: `task_reminder_${i.id}` });
@@ -427,90 +320,24 @@ Deno.serve(async (req) => {
         description: "A task you review or assigned is overdue and has not been completed.", contextKey: `task_escalated_${i.id}` });
     }
     const stampErrors: string[] = [];
-    const byStage = new Map<string, WtItem[]>();
+    const byStage = new Map<string, DueItem[]>();
     for (const i of rem) byStage.set(i.stage, [...(byStage.get(i.stage) ?? []), i]);
     for (const [stage, items] of byStage) {
       for (let k = 0; k < items.length; k += 40) {
         const chunk = items.slice(k, k + 40);
         const { error: uErr } = await sb.from("task").update({ reminder_stage: stage, last_reminder_at: nowIso }).in("id", chunk.map((i) => i.id));
         if (uErr) stampErrors.push(uErr.message);
-        await sb.from("task_event").insert(chunk.map((i) => ({ task_id: i.id, event: "reminded", actor_id: null, detail: `stage=${stage} (${i.d > 0 ? `${i.d}d overdue` : i.d === 0 ? "due today" : `${-i.d}d before due`}) in walkthrough summary email` })));
+        await sb.from("task_event").insert(chunk.map((i) => ({ task_id: i.id, event: "reminded", actor_id: null, detail: `stage=${stage} (${i.d > 0 ? `${i.d}d overdue` : i.d === 0 ? "due today" : `${-i.d}d before due`}) in summary email` })));
       }
     }
     for (let k = 0; k < esc.length; k += 40) {
       const chunk = esc.slice(k, k + 40);
       const { error: uErr } = await sb.from("task").update({ escalated_to: uid, escalated_at: nowIso }).in("id", chunk.map((i) => i.id));
       if (uErr) stampErrors.push(uErr.message);
-      await sb.from("task_event").insert(chunk.map((i) => ({ task_id: i.id, event: "escalated", actor_id: null, detail: `to=${uid} at ${i.d}d overdue (walkthrough summary email)` })));
+      await sb.from("task_event").insert(chunk.map((i) => ({ task_id: i.id, event: "escalated", actor_id: null, detail: `to=${uid} at ${i.d}d overdue (summary email)` })));
     }
     reminders += rem.length; escalations += esc.length;
     results.push({ ...entry, sent: !!rec.email, stamped_tasks: rem.length + esc.length, stamp_errors: stampErrors.length ? stampErrors : undefined });
-  }
-
-  // Reminders held back by an earlier run go first (stable sort: with none held back the order is unchanged).
-  const ordered = deferredSet.size ? [...((tasks ?? []) as any[])].sort((a, b) => (deferredSet.has(b.id) ? 1 : 0) - (deferredSet.has(a.id) ? 1 : 0)) : ((tasks ?? []) as any[]);
-  for (const t of ordered) {
-    if (t.task_type === WALKTHROUGH_TASK_TYPE) continue; // handled above, one summary per person
-    if (t.task_type && SKIP_SWEEP_TASK_TYPES.has(t.task_type)) { skipped++; continue; }
-    if (t.task_type === "recurring_task") {
-      const cadence = cadenceByOcc.get(String(t.source_entity_id)) ?? "";
-      if (recurringError || !todayIsWorkDay || !REMINDED_CADENCES.has(cadence)) { recurringSkipped++; continue; }
-    }
-    if (!t.due_date) { skipped++; continue; }
-    const d = dayDiff(today, t.due_date);
-    const prio = t.priority || "normal";
-
-    if ((isReminderDay(prio, d) || deferredSet.has(t.id)) && t.assigned_to) {
-      const stage = stageFor(d);
-      const firedToday = t.last_reminder_at && laDate(new Date(t.last_reminder_at)) === today && t.reminder_stage === stage;
-      if (firedToday) skipped++;
-      else {
-        const due = fmtDue(t.due_date), title = t.title || "Task";
-        const doneWhen = (t.acceptance_criteria || "").trim() || "(no acceptance criteria specified)";
-        let subject: string, alertTitle: string, sev: string, lines: string[];
-        if (d > 0) { subject = `Overdue: ${title} — was due ${due}`; alertTitle = `Overdue task: ${title}`; sev = "warning"; lines = ["This task is overdue.", `Task: ${title}`, `Done when: ${doneWhen}`, `Was due: ${due}`, `Open it here: ${link(t.id)}`]; }
-        else if (d === 0) { subject = `Due today: ${title}`; alertTitle = `Due today: ${title}`; sev = "warning"; lines = ["This task is due today.", `Task: ${title}`, `Done when: ${doneWhen}`, `Due: ${due}`, `Open it here: ${link(t.id)}`]; }
-        else { subject = `Reminder: ${title} — due ${due}`; alertTitle = `Upcoming task: ${title}`; sev = "info"; lines = ["A heads-up on an upcoming task.", `Task: ${title}`, `Done when: ${doneWhen}`, `Due: ${due}`, `Open it here: ${link(t.id)}`]; }
-        const rec = await profile(t.assigned_to);
-        const overCap = !!rec.email && emailsPlanned >= emailCap; // email cap reached: skip whole (no alert, no stamp); next run retries
-        if (!overCap && rec.email) emailsPlanned++;
-        if (overCap) { capped++; await deferTasks([t.id]); results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, capped: true, deferred: true }); }
-        else if (dryRun) results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, would_send: !!rec.email });
-        else {
-          await ensureAlert({ taskId: t.id, alertType: d > 0 ? "task_overdue" : "task_reminder", severity: sev, assignedTo: t.assigned_to, title: alertTitle, description: lines[0], contextKey: `task_reminder_${t.id}` });
-          const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
-          if (failure) { sendFailed++; await logSendFailure("single_task", t.id, t.assigned_to, failure); }
-          await sb.from("task").update({ reminder_stage: stage, last_reminder_at: nowIso }).eq("id", t.id);
-          await sb.from("task_event").insert({ task_id: t.id, event: "reminded", actor_id: null, detail: `stage=${stage} (${d > 0 ? `${d}d overdue` : d === 0 ? "due today" : `${-d}d before due`})` });
-          results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, sent: !failure, error: failure ?? undefined });
-        }
-        if (!overCap) reminders++;
-      }
-    }
-
-    if (d >= escalateAt(prio) && !t.escalated_at) {
-      const target = t.reviewer_id || t.assigned_by;
-      if (target) {
-        const due = fmtDue(t.due_date), title = t.title || "Task";
-        const who = t.assigned_to ? (await profile(t.assigned_to)).first || "the assignee" : "the assignee";
-        const rec = await profile(target);
-        const subject = `Escalation: ${title} is overdue`;
-        const lines = ["A task you review or assigned is overdue and has not been completed.", `Task: ${title}`, `Assignee: ${who}`, `Was due: ${due} (${d} day${d === 1 ? "" : "s"} overdue)`, `Open it here: ${link(t.id)}`];
-        const overCap = !!rec.email && emailsPlanned >= emailCap;
-        if (!overCap && rec.email) emailsPlanned++;
-        if (overCap) { capped++; results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, capped: true }); }
-        else if (dryRun) results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, would_send: !!rec.email });
-        else {
-          await ensureAlert({ taskId: t.id, alertType: "task_escalated", severity: "critical", assignedTo: target, title: `Escalated (overdue): ${title}`, description: lines[0], contextKey: `task_escalated_${t.id}` });
-          const failure = rec.email ? await sendEmail(t, rec.email, subject, [`Hi ${rec.first || "there"},`, ...lines]) : null;
-          if (failure) { sendFailed++; await logSendFailure("escalation", t.id, target, failure); }
-          await sb.from("task").update({ escalated_to: target, escalated_at: nowIso }).eq("id", t.id);
-          await sb.from("task_event").insert({ task_id: t.id, event: "escalated", actor_id: null, detail: `to=${target} at ${d}d overdue` });
-          results.push({ task_id: t.id, kind: "escalation", to: rec.email, target, subject, sent: !failure, error: failure ?? undefined });
-        }
-        if (!overCap) escalations++;
-      }
-    }
   }
 
   // One in-app alert for the owner seat when anything failed or was held back. No email, no task.
@@ -521,7 +348,7 @@ Deno.serve(async (req) => {
     if (dryRun) issueAlert = "would_write";
     else {
       const parts: string[] = [];
-      if (sendFailed) parts.push(`${plural(sendFailed, "email")} failed to send (${sendFailedWalkthrough} walkthrough summaries are tried again on the next run; a failed single-task email is not). See ${SEND_FAILURE_TABLE} for who and why`);
+      if (sendFailed) parts.push(`${plural(sendFailed, "email")} failed to send (tried again on the next run). See ${SEND_FAILURE_TABLE} for who and why`);
       if (failureLogErrors.length) parts.push(`${plural(failureLogErrors.length, "failure")} could not be written to ${SEND_FAILURE_TABLE}`);
       if (capped) parts.push(`${plural(capped, "email")} held back by the ${emailCap}-email limit (the reminders go out first on the next run)`);
       if (deferErrors.length) parts.push("held-back reminders could not be recorded, so they follow the normal day rules");
@@ -544,8 +371,8 @@ Deno.serve(async (req) => {
 
   return json({ ok: true, dry_run: dryRun, as_of: asOf, today, considered: tasks?.length ?? 0, reminders, escalations, skipped,
                 recurring_skipped: recurringSkipped, recurring_error: recurringError,
-                emails: emailsPlanned, walkthrough_emails: walkthroughEmails, email_cap: emailCap, capped, send_failed: sendFailed,
+                emails: emailsPlanned, email_cap: emailCap, capped, send_failed: sendFailed,
                 deferred: deferredNow, deferred_from_earlier_runs: deferredSet.size, deferred_error: deferredError, defer_errors: deferErrors.length ? deferErrors : undefined,
                 send_failures_logged: failuresLogged, send_failure_log_errors: failureLogErrors.length ? failureLogErrors : undefined,
-                home_error: homeError, problems, issue_alert: issueAlert, results });
+                problems, issue_alert: issueAlert, results });
 });

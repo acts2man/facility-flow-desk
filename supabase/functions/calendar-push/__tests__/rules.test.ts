@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideCaller, isUsableDevice, payloadFor, safeUrl, statusOf, testPayload } from "../rules.ts";
+import { decideCaller, isUsableDevice, payloadFor, safeUrl, statusOf, taskPayload, testPayload } from "../rules.ts";
 
 const eq = (a: string, b: string) => a === b;
 const base = { cronToken: "tok", anonKey: "anon", serviceKey: "svc", safeEqual: eq };
@@ -38,6 +38,12 @@ describe("calendar-push: what the phone gets", () => {
     expect(p).toEqual({ title: "Meeting in 1 hour", body: "Starts at 2:00 PM · Oak", url: "/my-calendar?date=2026-12-28",
       tag: "cal-e1-hour-2026-12-28T22:00:00+00:00" });
     expect(JSON.parse(testPayload()).url).toBe("/my-calendar");
+  });
+  it("a task notification is one of the general sentences, or nothing", () => {
+    const t = { id: "q1", body: "You have 2 tasks due today. Open the CRM.", url: "/tasks", devices: [] };
+    expect(JSON.parse(taskPayload(t)!)).toEqual({ title: "Tasks", body: t.body, url: "/tasks", tag: "task-q1" });
+    expect(taskPayload({ ...t, body: "Overdue: Refill for Jane Example" })).toBeNull();
+    expect(taskPayload({ ...t, body: `${t.body} Jane Example` })).toBeNull();
   });
   it("reads how a send ended", () => {
     expect(statusOf(null)).toBe(201);

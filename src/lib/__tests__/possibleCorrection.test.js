@@ -326,9 +326,9 @@ describe("notifyFixerOfCorrection", () => {
     for (const bad of ["reporter", "reported by", "submitted by", "confirmed error", "not an error", "outcome", "possible correction", "made by"]) {
       expect(text).not.toContain(bad);
     }
-    // It does say who assigned it (Operations) and the task text.
-    expect(log.emails[0].body.text).toContain("Olivia Operations assigned you a new task.");
-    expect(log.emails[0].body.text).toContain(`Done when: ${DEFAULT_DONE_WHEN}`);
+    // The email says only that there is a new task; who assigned it and the text are in the CRM.
+    expect(log.emails[0].body.subject).toBe("You have 1 new task. Open the CRM.");
+    expect(log.emails[0].body.text).not.toMatch(/Olivia|Done when/);
   });
 
   it("builds the alert only from the new task's own fields (the helper never takes a report)", () => {

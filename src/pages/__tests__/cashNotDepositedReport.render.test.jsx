@@ -72,6 +72,9 @@ vi.mock("@tanstack/react-query", async (orig) => {
 
 const { default: CashNotDepositedReport } = await import("@/pages/CashNotDepositedReport");
 
+// The page opens on "this year so far"; the fixture rows are from March 2026.
+vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T19:00:00Z") });
+
 beforeEach(() => { state.queries = []; state.fetchCalls = 0; });
 
 const BLOCKED = ["office_manager", "accounting_manager", "resident_services_coordinator",

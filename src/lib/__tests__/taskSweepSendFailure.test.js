@@ -29,9 +29,9 @@ const TODAY = laToday();
 const day = (n) => offset(TODAY, n);
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const P1 = uuid(101), P2 = uuid(102), P3 = uuid(103);
+const P1 = uuid(101), P2 = uuid(102), P3 = uuid(103), P4 = uuid(104);
 const person = (id) => ({ id, first_name: 'Pat', display_name: null, is_active: true, email: `${id.slice(-3)}@example.test` });
-const PEOPLE = [P1, P2, P3].map(person);
+const PEOPLE = [P1, P2, P3, P4].map(person);
 
 let seq = 0;
 const baseTask = (over) => ({
@@ -141,7 +141,9 @@ async function run(tasks, table, opts = {}) {
   table.seed(tasks.map((t) => t.id));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-fail-'));
   const file = path.join(dir, `sweep-${Math.random().toString(36).slice(2)}.ts`);
-  fs.writeFileSync(file, SWEEP.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;'));
+  fs.writeFileSync(file, SWEEP.replace('import { createClient } from "npm:@supabase/supabase-js@2";', 'const createClient = (globalThis as any).__fakeCreateClient;')
+    // the sentence builder is the real one; only its path changes because the copy runs from a temp folder
+    .replace('"../_shared/privateTaskEmail.ts"', JSON.stringify(path.resolve('supabase/functions/_shared/privateTaskEmail.ts'))));
   const db = fakeDb(state, table, opts);
   let handler;
   globalThis.__fakeCreateClient = () => db.client;
@@ -165,51 +167,35 @@ describe.each(MODES.map((make) => ({ name: make().name, make })))('failed sends 
   const table = make();
   beforeEach(() => { table.reset(); });
 
-  it('ONE failed single-task email and ONE failed walkthrough summary -> exactly 1 row for each, with the person, the task and the error', async () => {
-    const task = single(P1, { title: 'Pay the invoice' });
-    const walk = wt(P2);
-    const { out, writes } = await run([task, walk], table, { sendResult: (b) => (b.to_email === person(P1).email ? { data: null, error: { message: 'smtp 550 mailbox full' } } : FAIL_ALL) });
+  it('two people whose emails fail -> exactly 1 row for each, with the person and the error, and no task', async () => {
+    const { out, writes } = await run([single(P1, { title: 'Pay the invoice' }), wt(P2)], table, { sendResult: (b) => (b.to_email === person(P1).email ? { data: null, error: { message: 'smtp 550 mailbox full' } } : FAIL_ALL) });
     const rows = table.rows();
     expect(rows.length).toBe(2);
-    expect(rows.filter((r) => r.kind === 'single_task').length).toBe(1);
-    expect(rows.filter((r) => r.kind === 'walkthrough_digest').length).toBe(1);
-    const s = rows.find((r) => r.kind === 'single_task');
-    expect(s).toMatchObject({ task_id: task.id, recipient_user_id: P1, error_text: 'smtp 550 mailbox full', resolved_at: null });
-    expect(s.run_at).toBeTruthy();
-    const d = rows.find((r) => r.kind === 'walkthrough_digest');
-    expect(d).toMatchObject({ task_id: null, recipient_user_id: P2, error_text: 'resend_failed', resolved_at: null });
+    expect(rows.find((r) => r.recipient_user_id === P1)).toMatchObject({ kind: 'walkthrough_digest', task_id: null, error_text: 'smtp 550 mailbox full', resolved_at: null });
+    expect(rows.find((r) => r.recipient_user_id === P2)).toMatchObject({ kind: 'walkthrough_digest', task_id: null, error_text: 'resend_failed', resolved_at: null });
+    expect(rows[0].run_at).toBeTruthy();
     expect(out.send_failed).toBe(2);
     expect(out.send_failures_logged).toBe(2);
     expect(logWrites(writes).length).toBe(2); // one insert each, nothing more
   });
 
-  it('a failed single-task email alone: 1 row; nothing about stamping changes (it is still marked reminded, as before)', async () => {
-    const task = single(P1);
-    const { writes, state } = await run([task], table, { sendResult: { data: null, error: { message: 'boom' } } });
-    expect(table.rows().length).toBe(1);
-    expect(table.rows()[0]).toMatchObject({ kind: 'single_task', task_id: task.id, recipient_user_id: P1, error_text: 'boom' });
-    expect(stamped(writes).length).toBe(1);                                      // unchanged: stamped even though it failed
-    expect(state.events.filter((e) => e.event === 'reminded').length).toBe(1);    // unchanged
-  });
-
-  it('a failed walkthrough summary alone: 1 row with no task; nothing is stamped (unchanged: tomorrow retries)', async () => {
+  it('several tasks in one failed email: 1 row with no task; nothing is stamped (the next run retries)', async () => {
     const { writes } = await run([wt(P2), wt(P2)], table, { sendResult: FAIL_ALL });
     expect(table.rows().length).toBe(1);                                         // one summary = one row, not one per task
     expect(table.rows()[0]).toMatchObject({ kind: 'walkthrough_digest', task_id: null, recipient_user_id: P2, error_text: 'resend_failed' });
     expect(stamped(writes).length).toBe(0);                                      // unchanged
   });
 
-  it('a failed escalation email: 1 row, for the person who was to be told', async () => {
-    const task = overdue(P1, P2);
-    const { writes } = await run([task], table, { sendResult: FAIL_ALL });
+  it('a failed escalation email: 1 row for the person who was to be told, and the escalation is tried again', async () => {
+    const { writes } = await run([overdue(P1, P2)], table, { sendResult: (b) => (b.to_email === person(P2).email ? FAIL_ALL : { data: {}, error: null }) });
     expect(table.rows().length).toBe(1);
-    expect(table.rows()[0]).toMatchObject({ kind: 'escalation', task_id: task.id, recipient_user_id: P2, error_text: 'resend_failed' });
-    expect(writes.some((w) => w.table === 'task' && w.op === 'update' && 'escalated_at' in w.payload)).toBe(true); // unchanged: still stamped
+    expect(table.rows()[0]).toMatchObject({ task_id: null, recipient_user_id: P2, error_text: 'resend_failed' });
+    expect(writes.some((w) => w.table === 'task' && w.op === 'update' && 'escalated_at' in w.payload)).toBe(false);
   });
 
   it('SUCCESS writes 0 rows, and does not even touch the table', async () => {
-    const { out, writes, emails } = await run([single(P1), wt(P2), overdue(P3, P1)], table);
-    expect(emails.length).toBeGreaterThanOrEqual(3);
+    const { out, writes, emails } = await run([single(P1), wt(P2), overdue(P3, P4)], table);
+    expect(emails.length).toBe(3);
     expect(out.send_failed).toBe(0);
     expect(table.rows().length).toBe(0);
     expect(logWrites(writes).length).toBe(0);
@@ -227,14 +213,6 @@ describe.each(MODES.map((make) => ({ name: make().name, make })))('failed sends 
     expect(r.emails.length).toBe(0);
     expect(r.out.send_failed).toBe(0);
     expect(table.rows().length).toBe(0);
-  });
-
-  it('the row is written BEFORE the sweep moves on (before the task is stamped)', async () => {
-    const { writes } = await run([single(P1)], table, { sendResult: FAIL_ALL });
-    const iLog = writes.findIndex((w) => w.table === LOG);
-    const iStamp = writes.findIndex((w) => w.table === 'task' && w.op === 'update' && 'reminder_stage' in w.payload);
-    expect(iLog).toBeGreaterThanOrEqual(0);
-    expect(iLog).toBeLessThan(iStamp);
   });
 
   it('the alert says where to look, and still holds counts only (no names, no addresses)', async () => {
@@ -290,9 +268,9 @@ describe('the sweep finishes when a failure cannot be logged', () => {
   beforeEach(() => { table.reset(); });
   for (const mode of ['error', 'throw']) {
     it(`log insert ${mode === 'error' ? 'returns an error (table missing)' : 'throws'}: ok stays true, every other write still happens, the existing alert still fires and says so`, async () => {
-      const ok = await run([single(P1), wt(P2), overdue(P3, P1)], table, { failLog: null, sendResult: FAIL_ALL });
+      const ok = await run([single(P1), wt(P2), overdue(P3, P4)], table, { failLog: null, sendResult: FAIL_ALL });
       table.reset();
-      const r = await run([single(P1), wt(P2), overdue(P3, P1)], table, { failLog: mode, sendResult: FAIL_ALL });
+      const r = await run([single(P1), wt(P2), overdue(P3, P4)], table, { failLog: mode, sendResult: FAIL_ALL });
       expect(r.out.ok).toBe(true);
       expect(r.out.send_failed).toBe(ok.out.send_failed);                       // same count as when logging works
       expect(r.out.send_failed).toBe(3);
@@ -324,7 +302,7 @@ describe('what the sweep writes matches the migration', () => {
 
   it('every field the sweep inserts is a column, and every column that must be given is given', async () => {
     const table = memoryTable();
-    const { writes } = await run([single(P1), wt(P2), overdue(P3, P1)], table, { sendResult: FAIL_ALL });
+    const { writes } = await run([single(P1), wt(P2), overdue(P3, P4)], table, { sendResult: FAIL_ALL });
     const inserts = logWrites(writes).map((w) => w.payload);
     expect(inserts.length).toBe(3);
     const names = columns.map((c) => c.name);
@@ -332,7 +310,7 @@ describe('what the sweep writes matches the migration', () => {
       for (const k of Object.keys(p)) expect(names).toContain(k);
       for (const c of columns.filter((x) => x.required)) expect(Object.keys(p)).toContain(c.name);
     }
-    expect(new Set(inserts.map((p) => p.kind))).toEqual(new Set(KINDS));
+    for (const p of inserts) expect(KINDS).toContain(p.kind);
   });
 
   it('the kinds, the 500 limit and the table name in the sweep are the ones in the migration', () => {
@@ -341,23 +319,18 @@ describe('what the sweep writes matches the migration', () => {
     expect(MIGRATION).toMatch(/char_length\(error_text\) <= 500/);
     expect(SWEEP).toContain('const ERROR_TEXT_MAX = 500;');
     expect(SWEEP).toContain(`const SEND_FAILURE_TABLE = "${LOG}";`);
-    for (const k of KINDS) expect(SWEEP).toContain(`"${k}"`);
+    for (const [, k] of SWEEP.matchAll(/kind: "([a-z_]+)", task_id: null/g)) expect(KINDS).toContain(k);
   });
 
-  it('the log insert is inside its own try/catch and the three call sites log before they stamp', () => {
+  it('the log insert is inside its own try/catch, and a failure is logged and skips every stamp', () => {
     const fn = /const logSendFailure = async[\s\S]*?\n  };/.exec(SWEEP)[0];
     expect(fn).toMatch(/try \{[\s\S]*await sb\.from\(SEND_FAILURE_TABLE\)\.insert\([\s\S]*\} catch \(e\) \{ failureLogErrors\.push/);
-    expect(SWEEP).toMatch(/await logSendFailure\("walkthrough_digest", null, uid, failure\);[\s\S]{0,80}results\.push/);
-    expect(SWEEP).toMatch(/await logSendFailure\("single_task", t\.id, t\.assigned_to, failure\);\s*}\s*\n\s*await sb\.from\("task"\)\.update\(\{ reminder_stage/);
-    expect(SWEEP).toMatch(/await logSendFailure\("escalation", t\.id, target, failure\);\s*}\s*\n\s*await sb\.from\("task"\)\.update\(\{ escalated_to/);
-    expect((SWEEP.match(/logSendFailure\(/g) || []).length).toBe(3); // exactly the 3 call sites (the definition is `logSendFailure = async (`)
+    expect(SWEEP).toMatch(/if \(failure\) \{ sendFailed\+\+; await logSendFailure\(uid, failure\); results\.push\([^;]*\); continue; \}/);
+    expect((SWEEP.match(/logSendFailure\(/g) || []).length).toBe(1); // the one call site (the definition is `logSendFailure = async (`)
   });
 
-  it('leaves who is emailed and what is stamped alone: the skip set and the retry/stamp lines are still there', () => {
-    // Deliberately NOT an exact-line pin on SKIP_SWEEP_TASK_TYPES or the version comment: other open changes edit those lines.
+  it('leaves the skip set alone', () => {
     expect(SWEEP).toMatch(/const SKIP_SWEEP_TASK_TYPES = new Set<string>\(\[[^\]]*"past_due_timesheets"[^\]]*"birthday_heads_up"/);
-    expect(SWEEP).toContain('if (failure) { sendFailed++; sendFailedWalkthrough++; await logSendFailure(');
-    expect(SWEEP).toContain('results.push({ ...entry, sent: false, error: failure }); continue; } // nothing stamped: tomorrow retries'); // still retried, still unstamped
   });
 });
 
@@ -407,7 +380,7 @@ describe.skipIf(!PG)('real Postgres: leave the sweep\'s rows in place for the re
   it('runs the sweep once more with failures and does not clean up', async () => {
     const table = pgTable();
     table.reset();
-    const { out } = await run([single(P1), wt(P2), overdue(P3, P1)], table, { sendResult: { data: { error: `refused for ${person(P1).email} Bearer abc123SECRET` }, error: null } });
+    const { out } = await run([single(P1), wt(P2), overdue(P3, P4)], table, { sendResult: { data: { error: `refused for ${person(P1).email} Bearer abc123SECRET` }, error: null } });
     expect(out.send_failures_logged).toBe(3);
     expect(table.rows().length).toBe(3);
   });
