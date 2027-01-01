@@ -19,7 +19,7 @@ import PizZip from "https://esm.sh/pizzip@3.1.7";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import { ownStorageHost, parseOwnStorageObject } from "../_shared/wrapPacketGuards.ts";
 import { addSigningTags, PANDADOC_ROLE } from "../_shared/pandadocFieldTags.ts";
-import { requesterFromSender, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
+import { requesterFromSender, REQUESTER_FALLBACK, addChoiceTags, addGapTags, blankStaffChoices, baaSigned, buildSignwellBody, buildSignwellPacketBody, packetFileName, providerForOwner, hideTagText, isLive, mapSignwellStatus, signwellFormat, SIGNWELL_API } from "../_shared/signwellSend.ts";
 import { buildCreateData, cleanRecipients, mapStatus, nextStatus } from "../_shared/pandadocSend.ts";
 import { SIGN_ORDER } from "../_shared/pandadocSend.ts";
 import type { SignerRole } from "../_shared/admissionSignerSpots.ts";
@@ -104,18 +104,49 @@ async function syncRequests(payload: any) {
   return json({ success: true, filed, updated, checked: (rows || []).length, note: notes[0] || null });
 }
 
-// The sender SignWell shows: the company of the record's home (lead: target home; resident: current home).
-async function requesterFor(supa: any, source: string, ownerId: string) {
+// Who SignWell shows as the sender. "ssc" = Sacramento Senior Care itself (recuperative program papers); otherwise a company
+// (llc_id) from llc_sender. Suggested from the record, and staff can pick any of them before sending.
+const SSC_ID = "ssc";
+const SSC_EMAIL = "residentservices@inbox.sacseniorcarecrm.com";
+async function senderChoices(supa: any) {
+  const { data } = await supa.from("llc_sender").select("llc_id,display_name,general_local_parts,from_address").eq("is_active", true).order("display_name");
+  const list = [{ id: SSC_ID, label: REQUESTER_FALLBACK, email: SSC_EMAIL }];
+  for (const r of data || []) {
+    const req = requesterFromSender(r as any);
+    if (req.name && req.name !== REQUESTER_FALLBACK) list.push({ id: String((r as any).llc_id), label: req.name, email: req.email || "" });
+  }
+  return list;
+}
+async function suggestedSender(supa: any, source: string, ownerId: string, choices: { id: string }[]) {
   try {
-    const col = source === "resident" ? "assigned_facility_id" : "target_facility_id";
-    const { data: o } = await supa.from(source === "resident" ? "resident" : "lead").select(col).eq("id", ownerId).maybeSingle();
+    const isResident = source === "resident";
+    const col = isResident ? "assigned_facility_id" : "target_facility_id";
+    const { data: o } = await supa.from(isResident ? "resident" : "lead").select(isResident ? col : `${col},payer_alias_id`).eq("id", ownerId).maybeSingle();
+    let aliasIds: string[] = [];
+    if (isResident) {
+      const { data: bp } = await supa.from("billing_profile").select("payer_alias_id").eq("resident_id", ownerId).eq("status", "active");
+      aliasIds = (bp || []).map((x: any) => x.payer_alias_id).filter(Boolean);
+    } else if ((o as any)?.payer_alias_id) aliasIds = [(o as any).payer_alias_id];
+    if (aliasIds.length) {
+      const { data: al } = await supa.from("payer_alias").select("canonical").in("id", aliasIds);
+      if ((al || []).some((x: any) => /recuperative/i.test(String(x.canonical || "")))) return SSC_ID;
+    }
     const fid = (o as any)?.[col];
-    if (!fid) return requesterFromSender(null);
+    if (!fid) return SSC_ID;
     const { data: f } = await supa.from("facility").select("llc_id").eq("id", fid).maybeSingle();
-    if (!f?.llc_id) return requesterFromSender(null);
-    const { data: s } = await supa.from("llc_sender").select("display_name,general_local_parts,from_address").eq("llc_id", f.llc_id).eq("is_active", true).order("updated_at", { ascending: false }).limit(1).maybeSingle();
-    return requesterFromSender(s as any);
-  } catch { return requesterFromSender(null); }
+    return f?.llc_id && choices.some((c) => c.id === f.llc_id) ? String(f.llc_id) : SSC_ID;
+  } catch { return SSC_ID; }
+}
+async function requesterFor(supa: any, source: string, ownerId: string, chosen?: unknown) {
+  const choices = await senderChoices(supa);
+  const want = String(chosen ?? "");
+  const id = choices.some((c) => c.id === want) ? want : await suggestedSender(supa, source, ownerId, choices);
+  const c = choices.find((x) => x.id === id) || choices[0];
+  return { name: c.label, ...(c.email ? { email: c.email } : {}) };
+}
+async function senderInfo(supa: any, source: string, ownerId: string) {
+  const senders = await senderChoices(supa);
+  return { senders, suggested_sender: await suggestedSender(supa, source, ownerId, senders) };
 }
 
 // Whole packet in ONE SignWell request: several generated forms (document_ids) become one document, one signing email per
@@ -154,7 +185,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
   const spots: Record<string, string[]> = {};
   for (const r of present) spots[r] = files.flatMap((f) => addSigningTags(f.xml, { resident: true, responsible_party: true, administrator: true }).tags.filter((t) => t.role === r).map((t) => t.kind));
   const packetName = String(payload?.packet_name || "").replace(/\s+/g, " ").trim().slice(0, 120) || "Admission packet";
-  if (action === "preview") return json({ success: true, document_name: packetName, forms: rows.map((r: any) => String(r.document_name || "Form")), roles_present: present, spots, choices: files.reduce((n, f) => n + addChoiceTags(f.xml, [{ role: "resident", name: "x", email: "x@x.x" } as any]).groups.length, 0), blank_staff_choices: files.flatMap((f) => blankStaffChoices(f.xml).map((c) => `${String(f.row.document_name || "Form")}: ${c}`)) });
+  if (action === "preview") return json({ success: true, ...(await senderInfo(supa, source, ownerId)), document_name: packetName, forms: rows.map((r: any) => String(r.document_name || "Form")), roles_present: present, spots, choices: files.reduce((n, f) => n + addChoiceTags(f.xml, [{ role: "resident", name: "x", email: "x@x.x" } as any]).groups.length, 0), blank_staff_choices: files.flatMap((f) => blankStaffChoices(f.xml).map((c) => `${String(f.row.document_name || "Form")}: ${c}`)) });
   if (present.length === 0) return json({ success: false, error: "These forms have no signature spots to sign." });
 
   const cleaned = cleanRecipients(payload?.recipients);
@@ -178,7 +209,7 @@ async function packetAction(action: "preview" | "send", payload: any, userId: st
     return { name: packetFileName(i, String(f.row.document_name || f.row.form || "form")), base64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
   });
   const body = buildSignwellPacketBody(packetName, outFiles, cleaned.recipients,
-    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") }, checkboxGroups, requester: await requesterFor(supa, source, ownerId) });
+    { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign these documents. Thank you."), metadata: { crm_source: source, crm_document_ids: ids.join(",") }, checkboxGroups, requester: await requesterFor(supa, source, ownerId, payload?.sender) });
   const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
   const swId = String(made.body.id);
@@ -239,7 +270,7 @@ Deno.serve(async (req) => {
     const present = SIGN_ORDER.filter((r) => all.tags.some((t) => t.role === r));
     const spots = Object.fromEntries(present.map((r) => [r, all.tags.filter((t) => t.role === r).map((t) => t.kind)]));
     const docName = String(row.document_name || "Admission form");
-    if (action === "preview") return json({ success: true, document_name: docName, roles_present: present, spots, choices: addChoiceTags(xml, [{ role: "resident", name: "x", email: "x@x.x" }]).groups.length, blank_staff_choices: blankStaffChoices(xml) });
+    if (action === "preview") return json({ success: true, ...(await senderInfo(supa, source, String(row[ownerCol] ?? ""))), document_name: docName, roles_present: present, spots, choices: addChoiceTags(xml, [{ role: "resident", name: "x", email: "x@x.x" }]).groups.length, blank_staff_choices: blankStaffChoices(xml) });
     if (present.length === 0) return json({ success: false, error: "This form has no signature spots to sign." });
 
     // 3. Recipients, and the key.
@@ -273,7 +304,7 @@ Deno.serve(async (req) => {
     if (provider === "signwell") {
       // One document, one Word file (a 90-page packet is still well under 1 MB as Word). Without SIGNWELL_LIVE=on it is a free test document.
       const body = buildSignwellBody(docName, `${docId}.docx`, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")), cleaned.recipients,
-        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId }, checkboxGroups: choices.groups, requester: await requesterFor(supa, source, String(row[ownerCol] ?? "")) });
+        { testMode: !(isLive(Deno.env.get("SIGNWELL_LIVE")) && baaSigned(Deno.env.get("SIGNWELL_BAA_SIGNED"))), message: String(payload?.message || "Please review and sign this document. Thank you."), metadata: { crm_source: source, crm_document_id: docId }, checkboxGroups: choices.groups, requester: await requesterFor(supa, source, String(row[ownerCol] ?? ""), payload?.sender) });
       const made = await sw(key, "/documents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (!made.ok || !made.body?.id) return json({ success: false, error: swError(made) });
       const swId = String(made.body.id);

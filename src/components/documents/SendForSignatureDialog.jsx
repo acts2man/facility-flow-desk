@@ -23,12 +23,13 @@ export default function SendForSignatureDialog({ open, onClose, source, document
   const [busy, setBusy] = useState(false);
   const [rec, setRec] = useState({});
   const [resend, setResend] = useState(false);
+  const [sender, setSender] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setInfo(null); setError(""); setResend(false);
     setRec({ resident: { name: "", email: "" }, responsible_party: { name: "", email: "" }, administrator: { name: "", email: "" }, ...defaults });
-    (packet ? previewPacketSignature({ source, documentIds, packetName }) : previewSignature({ source, documentId, generated })).then(setInfo).catch((e) => setError(e?.message || String(e)));
+    (packet ? previewPacketSignature({ source, documentIds, packetName }) : previewSignature({ source, documentId, generated })).then((i) => { setInfo(i); setSender(i.suggested_sender || ""); }).catch((e) => setError(e?.message || String(e)));
   }, [open, source, documentId, packetKey, generated]);
 
   const set = (role, field, v) => setRec((r) => ({ ...r, [role]: { ...(r[role] || {}), [field]: v } }));
@@ -39,8 +40,8 @@ export default function SendForSignatureDialog({ open, onClose, source, document
       const recipients = {};
       for (const role of info.roles_present) recipients[role] = rec[role];
       const res = packet
-        ? await sendPacketForSignature({ source, documentIds, packetName, recipients, resend })
-        : await sendForSignature({ source, documentId, recipients, resend, generated });
+        ? await sendPacketForSignature({ source, documentIds, packetName, recipients, resend, sender })
+        : await sendForSignature({ source, documentId, recipients, resend, generated, sender });
       toast({ title: "Sent for signature", description: res.record_error || (packet ? "Each person gets one email with every form in it. The signed copy files here when everyone has signed." : "Each person gets an email with the link to sign. The signed copy files here when everyone has signed.") });
       onSent?.();
       onClose();
@@ -65,6 +66,15 @@ export default function SendForSignatureDialog({ open, onClose, source, document
               Fill in each person who signs. Anyone left blank is skipped, and their spots stay blank lines on the form.
               They sign in this order: resident, responsible party, administrator.
             </p>
+            {info.senders?.length > 0 && (
+              <div className="border rounded-md p-2 space-y-1">
+                <Label className="text-xs">Send as (the name on the signing emails)</Label>
+                <select className="w-full border rounded-md h-9 px-2 text-sm bg-white" value={sender} onChange={(e) => setSender(e.target.value)}>
+                  {info.senders.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground">Picked for you: the home's company, or Sacramento Senior Care for recuperative papers. Change it if needed.</p>
+              </div>
+            )}
             {info.choices > 0 && <p className="text-xs text-muted-foreground">The resident must pick accept or decline ({info.choices} choice{info.choices === 1 ? "" : "s"}) while signing.</p>}
             {info.blank_staff_choices?.length > 0 && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">Still blank: {info.blank_staff_choices.join("; ")}. The administrator can fill the boxes in while signing, and the resident the notice email and address. Fill them in Packet details first if you already know them.</p>}
             {info.roles_present.map((role) => (
