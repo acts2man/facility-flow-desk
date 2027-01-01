@@ -6,7 +6,7 @@ import { splitAddressList } from "@/lib/replyAllRecipients";
 
 export const SECURE_DOMAIN = "secure.sacseniorcarecrm.com";
 export const SECURE_EMAIL_MODE_KEY = "secure_email_mode";
-export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org"];
+export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org", "mastercareplan.com"];
 const OWN_DOMAINS = new Set(["sacseniorcarecrm.com", "inbox.sacseniorcarecrm.com", SECURE_DOMAIN]);
 
 export function parseSecureMode(v) {

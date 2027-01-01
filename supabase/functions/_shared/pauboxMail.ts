@@ -1,8 +1,8 @@
 /**
  * pauboxMail: the rules for protected email (Paubox Email API).
  *
- * Owner rule (2026-12-31): one email setup. Everything to Anthem and to the CHCA clinic goes protected; anything else goes protected when the
- * person ticks "Protected"; a conversation that has been protected once stays protected.
+ * Owner rule (2026-12-31): one email setup. Everything to Anthem, the CHCA clinic and MasterCare goes protected; anything else goes
+ * protected when the person ticks "Protected"; a conversation that has been protected once stays protected.
  *
  * FAILS CLOSED: when an email must be protected and cannot be (switch off, no key, no secure address, a file that will
  * not load, Paubox refusing), it is NOT sent. It never falls back to the ordinary sender.
@@ -14,8 +14,8 @@
 export const SECURE_DOMAIN = "secure.sacseniorcarecrm.com";
 /** Our own ordinary domains. The secure address is the same name at SECURE_DOMAIN. */
 const OWN_DOMAINS = new Set(["sacseniorcarecrm.com", "inbox.sacseniorcarecrm.com", SECURE_DOMAIN]);
-/** Anthem and its parent / sister companies, and the CHCA clinic. A subdomain counts (email.anthem.com). */
-export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org"];
+/** Anthem and its parent / sister companies, the CHCA clinic, and MasterCare. A subdomain counts (email.anthem.com). */
+export const ALWAYS_PROTECTED_DOMAINS = ["anthem.com", "elevancehealth.com", "carelon.com", "wellpoint.com", "chcahealth.org", "mastercareplan.com"];
 
 export const PAUBOX_SEND_URL = "https://api.paubox.com/v1/email/messages";
 /** Raw bytes of all files together. Paubox takes 50 MB once encoded; this also has to fit the function's memory. */
