@@ -13,7 +13,9 @@ run -d t -q -v ON_ERROR_STOP=1 -f "$T/00_fixture.sql" >/dev/null
 run -d t -q -v ON_ERROR_STOP=1 -f "$T/01_seed.sql" >/dev/null
 run -d t -q -v ON_ERROR_STOP=1 -f "$REPO/supabase/migrations/20270104124500_shared_inbox_folders_and_rules.sql" >/dev/null
 run -d t -q -v ON_ERROR_STOP=1 -f "$REPO/supabase/migrations/20270104141500_shared_folders_llc_inboxes.sql" >/dev/null
+run -d t -q -v ON_ERROR_STOP=1 -f "$REPO/supabase/migrations/20270104151500_shared_folder_adopt_personal.sql" >/dev/null
 run -d t -f "$T/02_checks.sql" 2>&1 | grep -E "PASS|FAIL|ERROR" | tee "$WORK/out.txt"
 run -d t -f "$REPO/supabase/tests/email_shared_folders_llc/01_checks.sql" 2>&1 | grep -E "PASS|FAIL|ERROR" | tee -a "$WORK/out.txt"
+run -d t -f "$REPO/supabase/tests/email_shared_folders_llc/02_adopt_checks.sql" 2>&1 | grep -E "PASS|FAIL|ERROR" | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 echo "ALL PROOFS PASSED"
