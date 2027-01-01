@@ -16,7 +16,8 @@ function editorTag(src) {
 describe("New Email window: no backdrop close", () => {
   it("the backdrop has no click/mouse handler that closes the window", () => {
     expect(modal).not.toMatch(/e\.target === e\.currentTarget/);
-    expect(modal).not.toMatch(/onMouseDown=|onMouseUp=|onPointerDown=|onPointerUp=/);
+    // the only mouse handler is the title-bar drag-to-move (it never closes)
+    expect(modal.replace(/onMouseDown=\{startDrag\}/, "")).not.toMatch(/onMouseDown=|onMouseUp=|onPointerDown=|onPointerUp=/);
     // the only handleClose callers are the X and Cancel buttons
     const calls = modal.match(/onClick=\{handleClose\}/g) || [];
     expect(calls.length).toBe(2);

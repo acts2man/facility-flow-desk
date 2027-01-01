@@ -69,3 +69,21 @@ export async function saveContacts(emails, namesByEmail = {}) {
   }
   return result;
 }
+
+/**
+ * Ids of the given threads that have every typed word inside a message
+ * (sender, recipients, subject, body). Only ids passed in can come back.
+ */
+export async function searchThreadsOnServer(query, { inboxType = null, departmentKey = null, departmentInboxId = null, limit = 200, offset = 0 } = {}) {
+  if (!String(query || "").trim()) return [];
+  const { data, error } = await supabase.rpc("communication_search_threads", {
+    p_query: query,
+    p_inbox_type: inboxType,
+    p_department_key: departmentKey,
+    p_department_inbox_id: departmentInboxId,
+    p_limit: limit,
+    p_offset: offset,
+  });
+  if (error) throw error;
+  return Array.isArray(data) ? data : [];
+}

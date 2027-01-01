@@ -47,6 +47,12 @@ export default function GHLInboxPanel({
   // owns its own state (back-compat for any caller not in the workspace).
   controlledFilterTab,
   onFilterTabChange,
+  // Whole-mailbox search (the page asks the server; see communication_search_threads).
+  onSearchQueryChange,
+  serverSearchHitIds,
+  serverSearchLoading = false,
+  serverSearchHasMore = false,
+  onLoadMoreSearch,
   // Sent tab: ids of the sent threads in this user's scopes, fetched by the
   // page while Sent is open (src/lib/sentThreads.js). The page also merges
   // older sent threads into `threads`, so this covers every sent thread in
@@ -76,6 +82,8 @@ export default function GHLInboxPanel({
   const qc = useQueryClient();
   const { isThreadUnread } = useThreadReadState();
   const [search, setSearch] = useState("");
+  // Threads the server found with every typed word somewhere in the messages.
+  const bodyHitIds = serverSearchHitIds;
   const [internalFilterTab, setInternalFilterTab] = useState("All");
   const filterTab = controlledFilterTab ?? internalFilterTab;
   const setFilterTab = (next) => {
@@ -99,6 +107,14 @@ export default function GHLInboxPanel({
   const clearAllFilters = () => { setFAttachment(false); setFChannels([]); setFDate("any"); setFDepts([]); };
   const toggleInArray = (setter, val) =>
     setter(prev => prev.includes(val) ? prev.filter(x => x !== val) : [...prev, val]);
+
+  // Tell the page what is typed (after a short pause); it searches the whole mailbox on the server.
+  useEffect(() => {
+    if (!onSearchQueryChange) return undefined;
+    const q = search.trim();
+    const timer = setTimeout(() => onSearchQueryChange(q.length >= 2 ? q : ""), 350);
+    return () => clearTimeout(timer);
+  }, [search, onSearchQueryChange]);
 
   const filtersRef = useRef(null);
   useEffect(() => {
@@ -224,7 +240,7 @@ export default function GHLInboxPanel({
     if (filterTab === "Starred") list = list.filter(t => starred.has(t.id));
     if (search.trim()) {
       // Name, subject, preview, sender address and date/time (see emailTimes.js).
-      list = list.filter(t => threadMatchesSearch(t, getContactName(t), search));
+      list = list.filter(t => threadMatchesSearch(t, getContactName(t), search, bodyHitIds));
     }
     // Combinable filters (compose on top of tab + search).
     if (fAttachment) list = list.filter(t => t.has_attachment || (t.attachment_count > 0));
@@ -267,7 +283,7 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
+  }, [threads, filterTab, search, bodyHitIds, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
@@ -952,6 +968,21 @@ export default function GHLInboxPanel({
               </div>
             );
           })
+        )}
+        {search.trim().length >= 2 && (serverSearchLoading || serverSearchHasMore) && (
+          <div className="flex justify-center py-3">
+            {serverSearchLoading ? (
+              <span className="text-[12px] text-muted-foreground">Searching the whole mailbox…</span>
+            ) : (
+              <button
+                type="button"
+                onClick={onLoadMoreSearch}
+                className="text-[12px] font-medium text-primary hover:underline"
+              >
+                Show more matches
+              </button>
+            )}
+          </div>
         )}
       </div>
       )}
