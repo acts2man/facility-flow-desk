@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
-import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
+import { MAR_LOG_BUTTONS_ENABLED, canOverseerEditMar } from "@/lib/marPhase";
 import PharmacyCard from "@/components/care/PharmacyCard";
 import MedListImportCard from "@/components/care/MedListImportCard";
 import BottleScanCard from "@/components/care/BottleScanCard";
@@ -115,7 +115,7 @@ export default function MARTab({ resident }) {
     <>
       <PharmacyCard residentId={residentId} variant="mobile" />
       <MedListImportCard residentId={residentId} variant="mobile" />
-      <BottleScanCard residentId={residentId} medications={medications} canEdit={canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role)} />
+      <BottleScanCard residentId={residentId} medications={medications} canEdit={canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role) || (isOverseer && canOverseerEditMar())} />
       <RepositioningCard residentId={residentId} variant="mobile" />
     </>
   );

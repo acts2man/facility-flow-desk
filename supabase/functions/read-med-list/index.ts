@@ -61,6 +61,7 @@ Deno.serve(async (req) => {
     return json({ ok: false, reason: "refused", message: start.error.message }, 400);
   }
   const started = start.data as { ok?: boolean; reason?: string; import_id?: string } | null;
+  if (started?.reason === "switched_off") return json({ ok: false, reason: "switched_off" }, 403);
   if (!started?.ok || !started.import_id) {
     return json({ ok: false, reason: started?.reason === "rate_limited" ? "rate_limited" : "unavailable" },
       started?.reason === "rate_limited" ? 429 : 503);

@@ -6,7 +6,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { uploadAndReadList, fetchLists, decideLine, closeList, listFileUrl } from "@/lib/medListImportApi";
+import { uploadAndReadList, fetchLists, decideLine, closeList, listFileUrl, medListReadEnabled } from "@/lib/medListImportApi";
 import {
   ACTION_LABEL, SCOPES, canReviewMedList, canApplyLine, lineCheck, changedFields, fileProblem, lineCounts, readFailureText, sortLines,
 } from "@/lib/medListReview";
@@ -93,6 +93,9 @@ export default function MedListImportCard({ residentId, variant = "desktop" }) {
     enabled: !!residentId,
     retry: false,
   });
+  // Off until the owner switches AI list reading on. The server refuses too; a list already read can still be reviewed.
+  const { data: readOn = false } = useQuery({ queryKey: ["med-list-read-enabled"], queryFn: medListReadEnabled, enabled: !!canReview, staleTime: 300000, retry: false });
+  const canUpload = canReview && readOn;
   const current = lists.find((l) => l.status === "ready") || null;
   const last = lists[0] || null;
   const refresh = () => {
@@ -136,8 +139,8 @@ export default function MedListImportCard({ residentId, variant = "desktop" }) {
     catch (err) { toast({ title: "Could not open the file", description: err.message, variant: "destructive" }); }
   };
 
-  // Nothing to show: not an editor and nothing waiting (the overseer only sees the card when a list is waiting for her home).
-  if (!canReview && !current) return null;
+  // Nothing to show: cannot upload (not an editor, or reading is switched off) and nothing waiting (the overseer only sees the card when a list is waiting for her home).
+  if (!canUpload && !current) return null;
 
   const lines = current ? sortLines(current.lines) : [];
   const shown = lines.filter((l) => showNoChange || l.action !== "keep" || Boolean(lineCheck(l)));
@@ -153,7 +156,7 @@ export default function MedListImportCard({ residentId, variant = "desktop" }) {
           {counts && counts.pending > 0 && <Badge className="text-xs">{counts.pending} waiting for review</Badge>}
           <div className="ml-auto flex gap-2">
             {current && <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOpen(!open)}>{open ? "Hide" : "Show"}</Button>}
-            {canReview && (
+            {canUpload && (
               <Button size="sm" variant="outline" className="h-7 text-xs" disabled={upload.isPending} onClick={() => fileRef.current?.click()}>
                 {upload.isPending ? "Reading..." : "Upload updated list"}
               </Button>
@@ -164,7 +167,7 @@ export default function MedListImportCard({ residentId, variant = "desktop" }) {
         </div>
       </CardHeader>
       <CardContent className="px-4 pb-4 space-y-3">
-        {canReview && (
+        {canUpload && (
           <div className="space-y-1">
             {SCOPES.map((s) => (
               <label key={s.value} className="flex items-start gap-2 text-xs cursor-pointer">

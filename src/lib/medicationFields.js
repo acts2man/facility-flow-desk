@@ -215,6 +215,11 @@ export function buildMedFieldsPayload(form, original) {
   return out;
 }
 
+/** The row a new medication is created with (Add Medication and "add from a bottle photo" both use it). Blank dates are null, not "". */
+export function newMedicationRow(form, residentId) {
+  return { ...omitMedExtras(form), ...buildMedFieldsPayload(form), resident_id: residentId, start_date: form.start_date || null, end_date: form.end_date || null };
+}
+
 /**
  * Label/value pairs for the medication row display. Only what has a value is listed, so an old row (all NULL) lists nothing.
  * Dates print MM/DD/YYYY by string surgery (no time-zone shift).

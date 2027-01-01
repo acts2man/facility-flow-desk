@@ -1,7 +1,8 @@
 // Bottle scan rules (pure). A photo of one pharmacy bottle label is read by the AI (edge function read-bottle-label), the screen
 // shows what was read, a person picks which medication it belongs to and ticks each value to keep. Only the SUPPLY boxes below can
-// ever be saved from a scan; the order itself (drug, dose, frequency, route) is never changed here, only compared and flagged.
-import { compareMeds, normDrug } from "@/lib/medMatch";
+// ever be saved onto an EXISTING line; its order (drug, dose, frequency, route) is never changed here, only compared and flagged. A scan can
+// also fill the form for a NEW medication (newMedFromBottle); a person checks every box and presses Add.
+import { compareMeds, describeDifferences, normDrug } from "@/lib/medMatch";
 
 /** The only medication columns a scan may write. Anything else in a patch is dropped. */
 export const SCAN_SAVE_KEYS = ["prescription_number", "refills", "pharmacy", "quantity", "date_filled", "expiration_date", "days_supply", "bottle_start_date"];
@@ -66,6 +67,52 @@ export function buildScanPatch(offers, ticked, bottleStart) {
   return patch;
 }
 
+const txt = (v) => (v === null || v === undefined ? "" : String(v));
+
+/**
+ * The Add Medication form filled from a label, exactly as printed. Anything not read stays "" and is never worked out: route and start
+ * date are not on a label, so the person always chooses them. The printed directions go in Frequency, which the MAR prints.
+ */
+export function newMedFromBottle(read) {
+  return {
+    medication_name: txt(read?.drugName),
+    dosage: txt(read?.strength),
+    frequency: txt(read?.directions),
+    route: "",
+    start_date: "",
+    prescribing_physician: txt(read?.prescriber),
+    prescription_number: txt(read?.rxNumber),
+    refills: txt(read?.refills),
+    pharmacy: txt(read?.pharmacy),
+    quantity: txt(read?.quantity),
+    date_filled: txt(read?.dateFilled),
+    expiration_date: txt(read?.discardAfter),
+    days_supply: txt(read?.daysSupply),
+  };
+}
+
+/** What a person must settle before a scanned medication is added: unreadable values, a form that no longer matches the label, a
+ *  drug already on the MAR, an Rx number already on another line. [] = nothing found. Plain sentences; nothing is changed. */
+export function newMedChecks(read, form, meds) {
+  const out = [];
+  const missing = new Set(read?.unclear || []);
+  if (!read?.drugName) missing.add("drug");
+  if (!read?.strength) missing.add("strength");
+  if (!read?.directions) missing.add("directions");
+  if (missing.size) out.push(`Not readable on the label, left blank: ${[...missing].join(", ")}. Copy it from the bottle, or call the pharmacy.`);
+  const vsLabel = compareMeds(bottleAsMed(read), { name: form.medication_name, dosage: form.dosage, frequency: form.frequency });
+  for (const d of vsLabel.differences) out.push(`The form no longer matches the label. ${d.note}`);
+  for (const m of matchCandidates({ drugName: form.medication_name }, meds)) {
+    const r = compareMeds({ name: form.medication_name, dosage: form.dosage, frequency: form.frequency }, { name: m.medication_name, dosage: m.dosage, frequency: m.frequency });
+    out.push(`${m.medication_name} ${m.dosage || ""} is already on this MAR.`.replace(/\s+/g, " ") + (r.same ? " It may be the same medication." : ` ${describeDifferences(r)}`));
+  }
+  const rx = txt(form.prescription_number).trim();
+  for (const m of meds || []) {
+    if (rx && m.status === "active" && txt(m.prescription_number).trim() === rx) out.push(`Rx number ${rx} is already on ${m.medication_name}.`);
+  }
+  return out;
+}
+
 export function scanFailureText(reason) {
   switch (reason) {
     case "not_a_bottle_label": return "That does not look like a medication bottle label. Take the photo again with the label filling the picture.";
@@ -74,7 +121,7 @@ export function scanFailureText(reason) {
     case "file_too_large": return "That photo is too big. Take it again.";
     case "not_configured": return "Bottle reading is not set up yet. Tell the CRM team.";
     case "switched_off": return "Bottle scanning is not turned on yet.";
-    case "not_allowed": return "Only people who can edit the MAR can scan a bottle.";
+    case "not_allowed": return "You can only scan bottles for residents whose MAR you can edit.";
     default: return "The bottle could not be read. Try again, or type the values in by hand.";
   }
 }
