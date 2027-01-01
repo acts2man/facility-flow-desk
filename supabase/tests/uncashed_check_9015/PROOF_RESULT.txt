@@ -1,0 +1,14 @@
+Local PostgreSQL 16 dry run, 2026-12-30 (fixture = the three live rows read by plain SELECT,
+plus the live body of tg_check_register_void_cascade and the time-card release trigger).
+
+Run 1: check 9015 -> void (voided_at set, reason tagged); payment 16c19764 -> voided;
+       payment 332ec9b5 -> voided; staff note added; an unrelated payment row unchanged.
+       Taxable 1099 sum for the payee in the fixture: 4,435.50 -> 2,355.50 (-2,080.00).
+Run 2: "already applied, nothing changed".
+Guard test: a $1,040.00 LLC-0003 debit dated 2026-06-08 added -> WARNING "a matching bank
+       debit exists", check stays outstanding, both payments stay recorded, no staff note.
+
+Live preflight (read-only SELECT, 2026-12-30): check outstanding, no bank match, no LLC-0003
+$1,040 debit on or after 2026-05-28 (780 debits read), both payment rows recorded, no time
+cards / disbursement entries / allocations linked, no labor_check_log row, staff notes empty.
+Payee's live 2026 1099 total before: $12,900.55; expected after: $10,820.55.
