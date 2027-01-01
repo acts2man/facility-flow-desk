@@ -42,6 +42,9 @@ describe("calendar-push: what the phone gets", () => {
   it("a task notification is one of the general sentences, or nothing", () => {
     const t = { id: "q1", body: "You have 2 tasks due today. Open the CRM.", url: "/tasks", devices: [] };
     expect(JSON.parse(taskPayload(t)!)).toEqual({ title: "Tasks", body: t.body, url: "/tasks", tag: "task-q1" });
+    const c = { id: "c1", body: "You have a new chat message. Open the CRM.", url: "/communications" };
+    expect(JSON.parse(taskPayload(c)!)).toEqual({ title: "Chat", body: c.body, url: "/communications", tag: "chat-c1" });
+    expect(taskPayload({ ...c, body: `${c.body} Jane Example` })).toBeNull();
     expect(taskPayload({ ...t, body: "Overdue: Refill for Jane Example" })).toBeNull();
     expect(taskPayload({ ...t, body: `${t.body} Jane Example` })).toBeNull();
   });
