@@ -65,6 +65,7 @@ import {
   STATEMENT_DELETE_ROLES,
 } from "@/lib/bankStatementDocumentsData";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // Earliest month the "statement on file" indicator applies to — per spec,
 // Jan 2026 onward. Months before this never show the dot either way.
 const STATEMENT_TRACKING_START_MONTH = "2026-01";
@@ -597,6 +598,7 @@ function DriftPanel({ account, transactions, balances }) {
 // tier (app_manager, executive_director, office_manager) and the row stays
 // as a prior version forever.
 function BankStatementCard({ bankAccountId, llcId, month, statementsForMonth, canDelete, currentUserId }) {
+  const who = usePersonLabel();
   const { toast } = useToast();
   const qc = useQueryClient();
   const [priorOpen, setPriorOpen] = useState(false);
@@ -689,7 +691,7 @@ function BankStatementCard({ bankAccountId, llcId, month, statementsForMonth, ca
             <div className="font-medium truncate" title={current.file_name}>{current.file_name}</div>
             <div className="text-muted-foreground">
               {current.file_size ? `${formatFileSize(current.file_size)} · ` : ""}
-              Uploaded by {current.uploaded_by || "—"} on {safeFormat(current.uploaded_at)}
+              Uploaded by {who(current.uploaded_by) || "—"} on {safeFormat(current.uploaded_at)}
             </div>
           </div>
         ) : (
@@ -714,7 +716,7 @@ function BankStatementCard({ bankAccountId, llcId, month, statementsForMonth, ca
                   <li key={v.id} className="flex items-center justify-between gap-2 text-[11px] bg-muted/30 rounded px-2 py-1.5">
                     <span className="truncate">
                       <span className="font-medium">{v.file_name}</span>
-                      <span className="text-muted-foreground"> — {v.uploaded_by || "—"}, {safeFormat(v.uploaded_at)}</span>
+                      <span className="text-muted-foreground"> — {who(v.uploaded_by) || "—"}, {safeFormat(v.uploaded_at)}</span>
                     </span>
                     <span className="flex items-center gap-1 shrink-0">
                       <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => viewStatement(v)}>

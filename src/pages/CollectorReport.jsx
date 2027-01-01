@@ -11,6 +11,7 @@ import {
   money, pct, addDays, weekRange, CLOSED_REASON_LABELS, OUTCOME_LABELS, METHOD_LABELS,
 } from "@/lib/collectorReport";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 /**
  * Collector Report: one click, one database call (get_collector_report).
  * Every figure is computed in Postgres; this page only lays it out and prints.
@@ -47,6 +48,7 @@ function Tile({ label, value, sub }) {
 }
 
 export default function CollectorReport() {
+  const who = usePersonLabel();
   const today = todayLA();
   const [params, setParams] = useSearchParams();
   const list = presets(today);
@@ -224,7 +226,7 @@ export default function CollectorReport() {
                         {" · "}{OUTCOME_LABELS[e.outcome] || e.outcome || "—"}
                         {e.is_resend ? " (resend, not an attempt)" : ""}
                         {e.promised_amount ? ` · promised ${money(e.promised_amount)}` : ""}
-                        {e.performed_by ? ` · ${e.performed_by}` : ""}
+                        {e.performed_by ? ` · ${who(e.performed_by)}` : ""}
                         {e.notes ? <span className="block pl-4 text-xs text-muted-foreground">{e.notes}</span> : null}
                       </li>
                     ))}

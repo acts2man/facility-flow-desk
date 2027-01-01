@@ -17,6 +17,7 @@ import { decisionStates, explainTrackError, formatPacificStamp, whoWhen } from "
 import ReferralSendDialog from "@/components/leads/ReferralSendDialog";
 import { SendLogGroup } from "@/components/leads/MasterCareReferralBlock";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // ─────────────────────────────────────────────────────────────────────────────
 // MasterCare Long-Term card - the WRAP PACKET part: the uploads, the MasterCare Score check-off, the send and its log.
 //
@@ -26,6 +27,7 @@ import { SendLogGroup } from "@/components/leads/MasterCareReferralBlock";
 // ─────────────────────────────────────────────────────────────────────────────
 
 function Slot({ slot, editable, uploading, onPick, onDelete, deletingId, lockedIds }) {
+  const who = usePersonLabel();
   const ref = useRef(null);
   return (
     <div className="space-y-1 border-b border-border pb-2 last:border-0">
@@ -59,7 +61,7 @@ function Slot({ slot, editable, uploading, onPick, onDelete, deletingId, lockedI
               <FileText className="h-3 w-3 text-muted-foreground" />
               <StorageLink value={d.file_url} className="text-teal-800 underline underline-offset-2">{d.document_name}</StorageLink>
               <span className="text-muted-foreground">
-                {formatPacificStamp(d.uploaded_at) || ""}{d.uploaded_by ? ` by ${d.uploaded_by}` : ""}
+                {formatPacificStamp(d.uploaded_at) || ""}{d.uploaded_by ? ` by ${who(d.uploaded_by)}` : ""}
               </span>
               {editable && !lockedIds.has(d.id) && (
                 <button

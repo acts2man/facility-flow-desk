@@ -1,4 +1,3 @@
-import { displayLoginEmail } from "@/lib/userVisibility";
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { loadHomeTasks } from "@/lib/careHomeTasksApi";
@@ -14,6 +13,7 @@ import { ExpiryBadge } from "@/components/carehome/operations/FacilityDocuments"
 import { fmtDate, fmtDateTime } from "@/components/carehome/operations/opsUi";
 import StorageLink from "@/components/ui/StorageLink";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 function DocumentRow({ url, fileName }) {
   return (
     <div className="flex items-center justify-between py-2.5 border-b border-border last:border-0 gap-3">
@@ -35,6 +35,7 @@ function DocumentRow({ url, fileName }) {
  * document is what keeps the same COI from being filed twice.
  */
 function FacilityDocumentsSummary({ facilityId, onOpenDocuments }) {
+  const who = usePersonLabel();
   const today = todayLA();
 
   const { data: docs = [], isLoading } = useQuery({
@@ -117,7 +118,7 @@ function FacilityDocumentsSummary({ facilityId, onOpenDocuments }) {
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {fmtDateTime(doc.uploaded_at)}
-                        {doc.uploaded_by_email ? ` · ${displayLoginEmail(doc.uploaded_by_email)}` : ""}
+                        {doc.uploaded_by_email ? ` · ${who(doc.uploaded_by_email)}` : ""}
                       </p>
                     </div>
                     <div className="shrink-0">

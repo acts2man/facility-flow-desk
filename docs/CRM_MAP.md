@@ -2126,6 +2126,11 @@ Cron jobs that call edge functions send `cron_token` read from Vault at run time
    caller; `email_recipient_access()` and the client flag `src/lib/adminInboxGrant.js` (read by `getAccessibleDepartments`, cleared
    during "view as") add `admin`. Nothing else about her access moves. To add someone, add a row by migration.
 9. **"Who did it" uses `effective_actor_uuid(auth.uid())`; "may they" uses the real `auth.uid()`.**
+    **Show the person's name, not their login email (2027-01-01).** Many columns store the email (`created_by`, `performed_by`,
+    `uploaded_by`, `completed_by` ...). The stored value stays as the record; screens show a name through `usePersonLabel()`
+    (`src/hooks/usePersonLabel.js`, rules in `src/lib/personLabel.js`): a known email becomes that person's name, the owner's
+    login becomes "Leadership" (the owner's own name is never shown), anything else shows as stored. Use it for any new
+    "by ..." line; email addresses stay only where the address is the content (email From/To, contacts, user admin).
 10. **Features that can surprise people ship OFF** (an `overseer_rule` or config switch seeded false, cron registered
     inactive) and are turned on by the owner.
 11. **`system_alert` and `app_config` are readable / writable by every signed-in login.** Put no private detail in an

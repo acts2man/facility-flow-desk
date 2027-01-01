@@ -7,6 +7,7 @@ import { Phone, Mail, MessageSquare, User, Paperclip, AlertCircle, FileText } fr
 import StorageLink from "@/components/ui/StorageLink";
 import { useCanReadBillingDocuments, openableAttachmentUrls } from "@/hooks/useCanReadBillingDocuments";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const OUTCOME_LABELS = {
   no_answer:        "No answer",
   left_voicemail:   "Left voicemail",
@@ -84,6 +85,7 @@ export function EffortAttachments({ urls }) {
 }
 
 export default function CollectionEffortTimeline({ collectionCaseId }) {
+  const who = usePersonLabel();
   const { data: efforts = [], isLoading } = useQuery({
     queryKey: ["case-efforts", collectionCaseId],
     queryFn: () => base44.entities.CollectionEffort.filter({ collection_case_id: collectionCaseId }, "-contact_date", 200),
@@ -154,7 +156,7 @@ export default function CollectionEffortTimeline({ collectionCaseId }) {
             </div>
 
             <div className="text-right text-xs text-muted-foreground shrink-0">
-              {e.performed_by && <p className="truncate max-w-[140px]">{e.performed_by}</p>}
+              {e.performed_by && <p className="truncate max-w-[140px]">{who(e.performed_by)}</p>}
               {e.follow_up_date && <p className="text-blue-700">F/U: {e.follow_up_date}</p>}
             </div>
           </div>

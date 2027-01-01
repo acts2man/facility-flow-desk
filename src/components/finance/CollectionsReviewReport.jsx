@@ -26,6 +26,7 @@ import {
   promiseHead, promiseStatusText, TAG_LABELS, MEETING_NOTE_PREFIX, isMeetingNote, RECENT_PAYMENTS_DAYS,
 } from "@/lib/collectionsReview";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 /**
  * Collections Review — the meeting report for walking each past-due account
  * with the accountant. Read-only except for one thing: the meeting-notes box
@@ -119,6 +120,7 @@ const amountText = (v) => (v != null ? money(v) : "—");
  * LONG_NOTE_CHARS get the "Show full note" expander.
  */
 function EffortTable({ efforts, payerOf = null, acc = null }) {
+  const who = usePersonLabel();
   if (efforts.length === 0) {
     if (acc?.firstContactDue) {
       return <p className="text-xs text-muted-foreground px-1 py-2">{noEffortLabel(acc)}</p>;
@@ -137,7 +139,7 @@ function EffortTable({ efforts, payerOf = null, acc = null }) {
               <span>{e.outcome || "—"}</span>
             </div>
             <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
-              <dt className="text-muted-foreground">By</dt><dd className="min-w-0 break-words">{e.performed_by || "—"}</dd>
+              <dt className="text-muted-foreground">By</dt><dd className="min-w-0 break-words">{who(e.performed_by) || "—"}</dd>
               <dt className="text-muted-foreground">Collected</dt><dd className="font-mono">{amountText(e.amount_collected)}</dd>
               <dt className="text-muted-foreground">Promised</dt><dd className="font-mono">{amountText(e.promised_amount)}</dd>
               <dt className="text-muted-foreground">Follow-up</dt><dd>{safeFormat(e.follow_up_date)}</dd>
@@ -173,7 +175,7 @@ function EffortTable({ efforts, payerOf = null, acc = null }) {
               <td className="py-1 pr-2">{safeFormat(e.contact_date)}</td>
               <td className="py-1 pr-2 break-words">{e.contact_method || "—"}</td>
               <td className="py-1 pr-2 break-words">{e.outcome || "—"}</td>
-              <td className="py-1 pr-2 break-words">{e.performed_by || "—"}</td>
+              <td className="py-1 pr-2 break-words">{who(e.performed_by) || "—"}</td>
               <td className="py-1 pr-2 text-right font-mono">{amountText(e.amount_collected)}<NoMatchTag e={e} /></td>
               <td className="py-1 pr-2 text-right font-mono">{amountText(e.promised_amount)}</td>
               <td className="py-1 pr-2">{safeFormat(e.follow_up_date)}</td>

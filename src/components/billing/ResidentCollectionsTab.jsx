@@ -30,6 +30,7 @@ import { residentPayerIds } from "@/lib/usualPaymentMethod";
 import RecordArrangementDialog from "@/components/collections/RecordArrangementDialog";
 import { useResidentArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const METHOD_LABELS = { phone: "Phone", text: "Text", email: "Email", in_person: "In Person", mail: "Mail", other: "Other" };
 const OUTCOME_LABELS = {
   no_answer: "No Answer", left_voicemail: "Voicemail", spoke_to_rp: "Spoke to RP",
@@ -360,6 +361,7 @@ function EditFollowUpDialog({ activeCase, onClose }) {
 }
 
 export default function ResidentCollectionsTab({ residentId, resident, payerFilter = "all", payerOptions = [], onPayerFilterChange, facilityFilter = "all", facilityOptions = [], onFacilityFilterChange, facilityMap = {}, autoOpenLogActivity, autoOpenPTP, onAutoHandled }) {
+  const who = usePersonLabel();
   const { toast } = useToast();
   const qc = useQueryClient();
   // Use shared payerFilter from parent; fall back to local state for standalone usage
@@ -758,7 +760,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                       {effort.amount_collected > 0 && <span className="text-emerald-600 font-medium">{fmt(effort.amount_collected)} collected</span>}
                     </div>
                     {effort.notes && <p className="text-muted-foreground mt-0.5 italic">{effort.notes}</p>}
-                    {effort.performed_by && <p className="text-muted-foreground/60 mt-0.5">{effort.performed_by}</p>}
+                    {effort.performed_by && <p className="text-muted-foreground/60 mt-0.5">{who(effort.performed_by)}</p>}
                   </div>
                 </div>
               ))}

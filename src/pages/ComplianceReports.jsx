@@ -11,9 +11,11 @@ import { Shield, FileText, CheckCircle2, AlertTriangle, Clock, RefreshCw, Downlo
 import { isLiveResidentStatus } from "@/lib/residentStatus";
 import { pickableFacilities } from "@/lib/facilityPicker";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const today = format(new Date(), "yyyy-MM-dd");
 
 export default function ComplianceReports() {
+  const who = usePersonLabel();
   const [activeTab, setActiveTab] = useState("tasks");
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -189,7 +191,7 @@ export default function ComplianceReports() {
                             {t.completed_flag || t.status === "completed" ? "Completed" : isOverdue ? "Overdue" : t.status || "Pending"}
                           </Badge>
                         </td>
-                        <td className="py-2.5 px-3 text-gray-500 text-xs">{t.completed_by || "—"}</td>
+                        <td className="py-2.5 px-3 text-gray-500 text-xs">{who(t.completed_by) || "—"}</td>
                       </tr>
                     );
                   })}

@@ -1,4 +1,3 @@
-import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -13,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import LeadPhaseAssessments from "@/components/care/LeadPhaseAssessments";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const ASSESSMENT_TYPES = [
   { value: "pre_assessment",   label: "Pre-Assessment" },
   { value: "in_person",        label: "In-Person" },
@@ -38,6 +38,7 @@ const TYPE_COLORS = {
 const emptyForm = { assessment_type: "pre_assessment", completed_date: "", summary_notes: "", created_by: "" };
 
 export default function AssessmentsTab({ residentId }) {
+  const who = usePersonLabel();
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
@@ -102,7 +103,7 @@ export default function AssessmentsTab({ residentId }) {
                   <span className="text-xs text-muted-foreground">
                     {a.completed_date ? format(new Date(a.completed_date), "MMM d, yyyy") : "—"}
                   </span>
-                  {a.created_by && <span className="text-xs text-muted-foreground">· {displayLoginEmail(a.created_by)}</span>}
+                  {a.created_by && <span className="text-xs text-muted-foreground">· {who(a.created_by)}</span>}
                 </div>
                 {a.summary_notes && <p className="text-sm text-muted-foreground mt-1 line-clamp-3">{a.summary_notes}</p>}
               </div>
