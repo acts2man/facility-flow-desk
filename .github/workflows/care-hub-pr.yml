@@ -62,7 +62,7 @@ jobs:
       contents: read
     steps:
       - name: Check out the BASE branch (trusted code)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Fetch the pull request's commits (read only, never executed)
@@ -84,7 +84,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0        # the knowledge re-pin gate below diffs this pull request against its base
       - uses: actions/setup-node@v4
