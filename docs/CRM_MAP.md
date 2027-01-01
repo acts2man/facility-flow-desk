@@ -1317,6 +1317,8 @@ care-home Staff tab show it through `SignedImage` (the bucket is private). Befor
 
 ### 6.7 Communications
 
+> **Internal Chat unread (added 2027-01-01, migration `20270104083100`).** `chat_read_state` (RLS on, no client grant) + `chat_unread_counts()` / `chat_mark_read(thread)`: SECURITY DEFINER, real `auth.uid()`, active logins only, participants only (same rule as `isInternalParticipant`), own rows only. The blue count beside Communications in the menu (`ChatUnreadBadge`) reads it; opening a chat in `Communications.jsx` marks it read. No message text is returned.
+
 **Open team inbox is read in full (2026-12-31).** `Communications.jsx` loads the newest 500 threads (supervisors, all inboxes together) or 300 (one department); a quiet inbox such as Placement therefore showed a supervisor only 23 threads while 665 exist. When a team inbox is open, a second query (`comm-threads-dept-full`) pages through every thread of that department (only one the viewer may open), merged before the same `filterThreadsByAccess` check. No access rule changed. The phone bell count was already limited to seats that can open Alerts (PR 2062); lead SLA tasks (PR 1975) are live for both placement agents.
 - **Emails linked to a home, and links that open the exact email (2026-12-31).** In the inbox details panel, beside Linked
   Resident / Lead, **Linked Home** (`+ Home`) saves `communication_thread.facility_id` (the column the visit-correction

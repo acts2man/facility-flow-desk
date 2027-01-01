@@ -3,6 +3,8 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/lib/supabaseClient";
+import { CHAT_UNREAD_QUERY_KEY } from "@/lib/chatUnread";
 import { useAuth } from "@/lib/AuthContext";
 import { ChevronLeft } from "lucide-react";
 import GHLInboxPanel from "@/components/communications/GHLInboxPanel";
@@ -672,6 +674,16 @@ export default function Communications() {
     if (selectedThreadId && selectedThread && isThreadUnread(selectedThread)) {
       markThreadRead(selectedThreadId);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedThreadId, selectedThread?.last_message_at]);
+
+  // Internal chat: opening a chat marks it read for this login (database checks they are a participant).
+  useEffect(() => {
+    if (!selectedThreadId || !selectedThread) return;
+    if (selectedThread.source_channel !== "internal" && selectedThread.department_key !== "internal") return;
+    supabase.rpc("chat_mark_read", { p_thread: String(selectedThreadId) })
+      .then(() => qc.invalidateQueries({ queryKey: [CHAT_UNREAD_QUERY_KEY] }))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedThreadId, selectedThread?.last_message_at]);
 
