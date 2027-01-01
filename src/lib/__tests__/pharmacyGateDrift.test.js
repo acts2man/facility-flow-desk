@@ -98,9 +98,9 @@ describe("migration is locked by default (CLAUDE.md 0B)", () => {
   });
 });
 
-describe("the overseer switch is not flipped", () => {
-  it("MAR edit stays off for the overseer", () => {
-    expect(OVERSEER_MAR_EDIT_ENABLED).toBe(false);
-    expect(canOverseerEditMar()).toBe(false);
+describe("the overseer medication switch", () => {
+  it("is on (owner decision 2027-01-01) and is separate from the pharmacy pick", () => {
+    expect(OVERSEER_MAR_EDIT_ENABLED).toBe(true);
+    expect(canOverseerEditMar()).toBe(true);
   });
 });

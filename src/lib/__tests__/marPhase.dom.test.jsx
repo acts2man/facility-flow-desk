@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// MAR phase 1 (owner decision 2026-12-02): paper is the record. The overseer's MAR tab is view-only (no Add, no Edit, no Log,
-// no Delete), and the old Log button / mobile "Record administration" button are hidden for every role.
+// MAR phase 1 (owner decision 2026-12-02): paper is the record. The overseer may add and edit medications (owner decision
+// 2027-01-01) but never delete one or log a dose, and the old Log button / mobile "Record administration" button are hidden for every role.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import React from "react";
 import fs from "node:fs";
@@ -40,21 +40,35 @@ const hasButtonText = (el, t) => [...el.querySelectorAll("button")].some((b) => 
 beforeEach(() => { if (root) act(() => root.unmount()); if (host) host.remove(); root = host = null; });
 
 describe("phase-1 switches", () => {
-  it("are off", () => {
+  it("dose logging is off for everyone; overseer add and edit is on", () => {
     expect(MAR_LOG_BUTTONS_ENABLED).toBe(false);
-    expect(OVERSEER_MAR_EDIT_ENABLED).toBe(false);
-    expect(canOverseerEditMar()).toBe(false);
+    expect(OVERSEER_MAR_EDIT_ENABLED).toBe(true);
+    expect(canOverseerEditMar()).toBe(true);
   });
 });
 
 describe("desktop MAR tab", () => {
-  it("overseer: sees the medication, and has no Add, Edit, Log or Delete", async () => {
+  it("overseer: has Add and Edit, and no Log or Delete", async () => {
     const el = await mountAs("home_overseer");
     expect(el.textContent).toContain("Test med");
-    expect(hasButtonText(el, "Add Medication")).toBe(false);
+    expect(hasButtonText(el, "Add Medication")).toBe(true);
     expect(hasButtonText(el, "Log")).toBe(false);
-    expect(el.querySelector('button[title="Edit medication"]')).toBeNull();
+    expect(el.querySelector('button[title="Edit medication"]')).not.toBeNull();
     expect(el.querySelector('button[title="Delete medication"]')).toBeNull();
+  });
+  it("overseer: the pencil opens the edit form with the medication filled in", async () => {
+    const el = await mountAs("home_overseer");
+    await act(async () => { el.querySelector('button[title="Edit medication"]').click(); });
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Edit Medication");
+    expect([...dialog.querySelectorAll("input")].some((i) => i.value === "Test med")).toBe(true);
+  });
+  it("overseer: Add Medication opens the add form", async () => {
+    const el = await mountAs("home_overseer");
+    await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent.includes("Add Medication")).click(); });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Add Medication");
   });
   it("home director: keeps Add and Edit, and the Log button is hidden too", async () => {
     const el = await mountAs("home_director");
