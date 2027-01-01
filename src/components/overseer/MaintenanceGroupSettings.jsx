@@ -104,7 +104,6 @@ export default function MaintenanceGroupSettings({ canEdit = false }) {
                 {m.is_primary && <Badge>Primary</Badge>}
                 {m.active === false && <Badge variant="outline">Inactive</Badge>}
               </div>
-              <div className="text-xs text-muted-foreground">{m.email}</div>
             </div>
             {canEdit && (
               <div className="flex gap-2">
@@ -131,7 +130,7 @@ export default function MaintenanceGroupSettings({ canEdit = false }) {
               <ul className="space-y-1">
                 {candidates.map((u) => (
                   <li key={u.id} className="flex items-center justify-between gap-2">
-                    <span className="text-sm">{u.name} <span className="text-xs text-muted-foreground">{u.email}</span></span>
+                    <span className="text-sm">{u.name}</span>
                     <Button size="sm" variant="outline" disabled={busy}
                       onClick={() => run(addMember, u.id)}>Add</Button>
                   </li>

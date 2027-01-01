@@ -14,7 +14,6 @@
  * expiring inside 60 days is amber, one already past is red.
  */
 
-import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -44,6 +43,7 @@ import {
   fmtDate, fmtDateTime,
 } from "@/components/carehome/operations/opsUi";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 /** Amber inside 60 days, red once past. Returns null with no expiration date. */
 export function ExpiryBadge({ expirationDate, today }) {
   const status = documentExpiryStatus(expirationDate, today);
@@ -212,6 +212,7 @@ export default function FacilityDocuments({
 
 /** One compact row: name, type, dates, who uploaded it, expand and delete. */
 function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWorker = null, replacedBy = null, onRenew = null }) {
+  const who = usePersonLabel();
   const expiry = documentExpiryStatus(doc.expiration_date, today);
   const needsRenewal = !!expiry && expiry.status !== "ok" && !replacedBy;
   const heading = doc.document_type ? documentTypeLabel(doc.document_type) : (doc.title || doc.file_name);
@@ -263,7 +264,7 @@ function DocumentRow({ doc, today, onExpand, onDelete, worker = null, onLinkWork
           <span>{formatFileSize(doc.file_size_bytes)}</span>
           <span>
             {fmtDateTime(doc.uploaded_at)}
-            {doc.uploaded_by_email ? ` · ${displayLoginEmail(doc.uploaded_by_email)}` : ""}
+            {doc.uploaded_by_email ? ` · ${who(doc.uploaded_by_email)}` : ""}
           </span>
         </div>
         <div className="mt-1">

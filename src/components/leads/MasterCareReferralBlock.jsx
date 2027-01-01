@@ -15,6 +15,7 @@ import {
 import { formatPacificStamp, whoWhen } from "@/lib/mcLongTermTrackView";
 import ReferralSendDialog from "@/components/leads/ReferralSendDialog";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // ─────────────────────────────────────────────────────────────────────────────
 // MasterCare Long-Term card - the REFERRAL part: the document, the send, the log.
 //
@@ -77,6 +78,7 @@ export function SendLogGroup({ group, names, docsById }) {
 }
 
 export default function MasterCareReferralBlock({ leadId, track, names }) {
+  const who = usePersonLabel();
   const { documents, uploadMutation } = useLeadDocuments(leadId);
   const { actorUserId } = useActor();
   const fileRef = useRef(null);
@@ -126,7 +128,7 @@ export default function MasterCareReferralBlock({ leadId, track, names }) {
               {current.document_name}
             </StorageLink>
             <span className="text-xs text-muted-foreground">
-              uploaded {formatPacificStamp(current.uploaded_at) || ""}{current.uploaded_by ? ` by ${current.uploaded_by}` : ""}
+              uploaded {formatPacificStamp(current.uploaded_at) || ""}{current.uploaded_by ? ` by ${who(current.uploaded_by)}` : ""}
             </span>
           </p>
         ) : (

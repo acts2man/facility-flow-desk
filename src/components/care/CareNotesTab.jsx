@@ -1,4 +1,3 @@
-import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { BLOCK_OUTSIDE_CLOSE, useDiscardGuard } from "@/components/common/DiscardGuard";
 import { format } from "date-fns";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const TYPE_CONFIG = {
   care:          { label: "Care",          color: "bg-blue-50 text-blue-700 border-blue-200",   icon: Stethoscope },
   communication: { label: "Communication", color: "bg-purple-50 text-purple-700 border-purple-200", icon: MessageSquare },
@@ -19,6 +19,7 @@ const TYPE_CONFIG = {
 };
 
 export default function CareNotesTab({ residentId }) {
+  const who = usePersonLabel();
   const qc = useQueryClient();
   const { toast } = useToast();
   const [addOpen, setAddOpen] = useState(false);
@@ -94,7 +95,7 @@ export default function CareNotesTab({ residentId }) {
                         {note.created_date ? format(new Date(note.created_date), "MMM d, yyyy h:mm a") : "—"}
                       </span>
                       {note.created_by && (
-                        <span className="text-xs text-muted-foreground">· {displayLoginEmail(note.created_by)}</span>
+                        <span className="text-xs text-muted-foreground">· {who(note.created_by)}</span>
                       )}
                     </div>
                     <p className="text-sm text-foreground whitespace-pre-wrap">{note.note_text}</p>

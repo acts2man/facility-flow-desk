@@ -305,7 +305,7 @@ export default function StaffTab({ careHome, canManage }) {
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
                   <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Choose a user..." /></SelectTrigger>
                   <SelectContent>
-                    {users.filter(u => !isOwnerAccount(u)).map(u => <SelectItem key={u.id} value={u.id}>{u.full_name} ({u.email})</SelectItem>)}
+                    {users.filter(u => !isOwnerAccount(u)).map(u => <SelectItem key={u.id} value={u.id}>{u.full_name || u.email}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

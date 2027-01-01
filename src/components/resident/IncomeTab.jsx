@@ -23,6 +23,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { todayLA } from "@/lib/dateLA";
 import { getBillingFlagSoftClass } from "@/lib/billingFlags";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // resident.income_setup_status labels. Covers both the values the existing
 // income-setup editor writes and the extra values sync_resident_billing_flags()
 // keys its derived Income Status flag off; anything unrecognised is humanized.
@@ -116,6 +117,7 @@ function addDays(isoDate, days) {
 }
 
 function StepRow({ step, onComplete, onSkip, busy }) {
+  const who = usePersonLabel();
   const [notes, setNotes] = useState("");
   const badge = STEP_STATUS_BADGE[step.status] || STEP_STATUS_BADGE.pending;
   const today = todayLA();
@@ -165,7 +167,7 @@ function StepRow({ step, onComplete, onSkip, busy }) {
           <p className="text-xs text-emerald-700 flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5" />
             Completed {fmtDateTime(step.completed_at)}
-            {step.completed_by ? ` by ${step.completed_by}` : ""}
+            {step.completed_by ? ` by ${who(step.completed_by)}` : ""}
           </p>
         )}
 

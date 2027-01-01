@@ -43,6 +43,7 @@ import {
   projectionSummaryLine,
 } from "@/lib/mastercareExportModel";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const MASTERCARE_DEFAULT_RECIPIENT = "billing@mastercareplan.com";
 
 // "MMM d, yyyy" from a 'YYYY-MM-DD' string without timezone drift (parse the
@@ -370,6 +371,7 @@ function groupRows(rows) {
 const MONTH_TOTAL_KEYS = ["billed_total", "collected_total", "net_total"];
 
 export default function MastercareOutstandingReport() {
+  const who = usePersonLabel();
   const { toast } = useToast();
 
   const [source, setSource] = useState("all");
@@ -706,7 +708,7 @@ export default function MastercareOutstandingReport() {
         <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
           <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
           <span>
-            <b>Sent by {latestDispatch.sent_by_name || latestDispatch.sent_by_email || "—"}</b>
+            <b>Sent by {latestDispatch.sent_by_name || who(latestDispatch.sent_by_email) || "—"}</b>
             {latestDispatch.sent_at ? <> · {formatSentAt(latestDispatch.sent_at)}</> : null}
             {latestDispatch.recipient_email ? <> · to {latestDispatch.recipient_email}</> : null}
             {latestDispatch.total_owing != null && (

@@ -1,4 +1,3 @@
-import { displayLoginEmail } from "@/lib/userVisibility";
 import React, { useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -10,6 +9,7 @@ import PinLockedDocActions from "@/components/security/PinLockedDocActions";
 import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { uploadStaffSensitiveDoc, describePinError } from "@/lib/pinLockedDocsApi";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // The W-9 and ACH Info tabs on the staff profile (see staffSensitiveDocTypes.js).
 // First file on a tab: no PIN. After that: PIN to open, add another or delete.
 // The page never receives a file name or a file link; the server hands out a
@@ -131,6 +131,7 @@ export function StaffLockedUpload({ staffId, docType, existingCount, onDone, dis
 
 /** Rows for one locked tab. `status` is "ok" | "no_access" | "unavailable". */
 export function StaffLockedList({ docs, status, label, onChanged }) {
+  const who = usePersonLabel();
   if (status === "no_access") {
     return (
       <EmptyState
@@ -166,7 +167,7 @@ export function StaffLockedList({ docs, status, label, onChanged }) {
           <span className="text-xs text-foreground flex-1 min-w-0 truncate">
             Locked file
             <span className="text-muted-foreground">
-              {" "}· added {fmtDate(d.created_at)}{(d.uploaded_by_name || displayLoginEmail(d.uploaded_by_email)) ? ` by ${d.uploaded_by_name || displayLoginEmail(d.uploaded_by_email)}` : ""}
+              {" "}· added {fmtDate(d.created_at)}{(d.uploaded_by_name || who(d.uploaded_by_email)) ? ` by ${d.uploaded_by_name || who(d.uploaded_by_email)}` : ""}
             </span>
           </span>
           <PinLockedDocActions

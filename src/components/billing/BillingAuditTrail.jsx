@@ -10,6 +10,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canReadAuditLog } from "@/lib/permissions";
 import RecordAuditHistory from "@/components/audit/RecordAuditHistory";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 const ACTION_COLORS = {
   // money in / positive
   created: "bg-emerald-100 text-emerald-700",
@@ -93,6 +94,7 @@ export default function BillingAuditTrail({ residentId }) {
 }
 
 function LegacyBillingAuditTrail({ residentId }) {
+  const who = usePersonLabel();
   const { data: logs = [], isLoading } = useQuery({
     queryKey: ["billing-audit", residentId],
     queryFn: () => base44.entities.BillingAuditLog.filter({ resident_id: residentId }, "-performed_at", 200),
@@ -169,7 +171,7 @@ function LegacyBillingAuditTrail({ residentId }) {
                   })()}
                 </div>
                 <div className="text-right text-xs text-muted-foreground shrink-0">
-                  <p>{log.performed_by || "—"}</p>
+                  <p>{who(log.performed_by) || "—"}</p>
                   {/* The account behind the display name. Names collide and get
                       edited; performed_by_email is what makes a row traceable.
                       Older rows predate the column and simply render without it. */}

@@ -11,11 +11,13 @@ import { imagesFromClipboard } from "@/lib/clipboardImages";
 import { formatPacificStamp } from "@/lib/mcLongTermTrackView";
 import { ELIGIBILITY_PROOF_CHECKS, ELIGIBILITY_PROOF_DOC_TYPE, eligibilityProofDocs } from "@/lib/mcEligibilityProof";
 
+import { usePersonLabel } from "@/hooks/usePersonLabel";
 // MasterCare Long-Term card - the Verify Anthem eligibility part: the Availity screenshot.
 // At that stage it lists what the picture must show and takes the upload; once the track has
 // moved on it shows the saved proof read-only. Each upload is a lead_document row, so it carries
 // to the resident at conversion like every other lead document.
 export default function MasterCareEligibilityBlock({ leadId, track }) {
+  const who = usePersonLabel();
   const { documents, uploadMutation, deleteMutation } = useLeadDocuments(leadId);
   const fileRef = useRef(null);
   const qc = useQueryClient();
@@ -75,7 +77,7 @@ export default function MasterCareEligibilityBlock({ leadId, track }) {
                 {d.document_name}
               </StorageLink>
               <span className="text-xs text-muted-foreground">
-                uploaded {formatPacificStamp(d.uploaded_at) || ""}{d.uploaded_by ? ` by ${d.uploaded_by}` : ""}
+                uploaded {formatPacificStamp(d.uploaded_at) || ""}{d.uploaded_by ? ` by ${who(d.uploaded_by)}` : ""}
               </span>
               {atStep && (
                 <button
