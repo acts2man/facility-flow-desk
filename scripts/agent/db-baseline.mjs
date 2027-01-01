@@ -25,15 +25,36 @@ import { fileURLToPath } from "node:url";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { migrationFiles } from "../../infra/agent/lib/dbIndex.mjs";
 
+// Pacific calendar date. Node is UTC here, and a UTC slice is a different day
+// for eight hours of every Pacific day.
+const todayLA = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date());
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
 const opt = (n, d = undefined) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const inDir = opt("--in");
-const outPath = path.join(ROOT, opt("--out", "docs/agent/context/db-baseline.json"));
+// --snapshot takes the single JSON document public.ai_dev_schema_snapshot()
+// returns, in place of the seven hand-saved .txt files. Same output, no human
+// in the loop: that function reads pg_catalog only, so it cannot return a row,
+// a function body or a cron command (see its migration header and proof).
+const snapshotPath = opt("--snapshot");
+const outArg = opt("--out", "docs/agent/context/db-baseline.json");
+const outPath = path.isAbsolute(outArg) ? outArg : path.join(ROOT, outArg);
 const check = args.includes("--check");
-if (!inDir) { console.error("--in <dir> is required (see the file header)"); process.exit(64); }
+if (!inDir && !snapshotPath) { console.error("--in <dir> or --snapshot <file.json> is required (see the file header)"); process.exit(64); }
+if (inDir && snapshotPath) { console.error("pass --in or --snapshot, not both"); process.exit(64); }
+
+const snapshot = snapshotPath
+  ? JSON.parse(fs.readFileSync(path.isAbsolute(snapshotPath) ? snapshotPath : path.join(ROOT, snapshotPath), "utf8"))
+  : null;
+if (snapshot) {
+  for (const key of ["tables", "views", "functions", "policies", "triggers", "crons"]) {
+    if (!Array.isArray(snapshot[key])) { console.error(`the snapshot is missing the "${key}" list`); process.exit(65); }
+  }
+}
 
 const read = (name, required = true) => {
+  if (!inDir) { console.error(`internal: tried to read ${name} with no --in directory`); process.exit(65); }
   const p = path.join(inDir, name);
   if (!fs.existsSync(p)) { if (required) { console.error(`missing ${name} in ${inDir}`); process.exit(65); } return ""; }
   return fs.readFileSync(p, "utf8").trim();
@@ -42,11 +63,16 @@ const rows = (text) => text.split("~").map((r) => r.trim()).filter(Boolean).map(
 const bool = (v) => v === "1";
 
 // ---- tables + columns ------------------------------------------------------------------------------------------------
-const tables = rows(read("tables.txt")).map(([name, cols, rls]) => ({ name, column_count: Number(cols), rls: bool(rls) }));
+const tables = snapshot
+  ? snapshot.tables.map((t) => ({ name: t.name, column_count: Number(t.column_count), rls: !!t.rls, columns: t.columns }))
+  : rows(read("tables.txt")).map(([name, cols, rls]) => ({ name, column_count: Number(cols), rls: bool(rls) }));
 const byName = new Map(tables.map((t) => [t.name, t]));
 
+// In snapshot mode every table carries its columns, so the count is simply the
+// number of tables; the .txt path captures columns only for some of them.
+let captured = snapshot ? tables.length : 0;
+if (!snapshot) {
 const colFiles = fs.readdirSync(inDir).filter((f) => /^cols.*\.txt$/.test(f)).sort();
-let captured = 0;
 for (const f of colFiles) {
   for (const [name, list] of rows(read(f))) {
     const t = byName.get(name);
@@ -61,20 +87,34 @@ for (const f of colFiles) {
     captured++;
   }
 }
+}
 
 // ---- the rest ---------------------------------------------------------------------------------------------------------
-const views = rows(read("views.txt")).map(([name, cols]) => ({ name, column_count: Number(cols) }));
-const functions = read("fns.txt").split(",").map((s) => s.trim()).filter(Boolean).map((s) => ({ name: s.replace(/\*$/, ""), security_definer: s.endsWith("*") }));
-const policies = rows(read("policies.txt")).map(([table, name, command, roles, permissive, using, withCheck]) => ({
-  table, name, command: command.toLowerCase(), roles: (roles ?? "").split("+").filter(Boolean),
-  permissive: (permissive ?? "").toLowerCase(), using: using || null, check: withCheck || null,
-}));
-const triggers = rows(read("triggers.txt")).map(([table, name, timing, events, forEach, fn, enabled]) => ({
-  table, name, timing, events: (events ?? "").split("+").filter(Boolean), for_each: forEach, function: fn, enabled: enabled === "enabled",
-}));
-const crons = rows(read("crons.txt")).map(([jobname, schedule, active, edge, sql]) => ({
-  jobname, schedule, active: bool(active), calls_edge_function: edge || null, calls_sql_function: sql || null,
-}));
+const views = snapshot
+  ? snapshot.views.map((v) => ({ name: v.name, column_count: Number(v.column_count), security_invoker: !!v.security_invoker }))
+  : rows(read("views.txt")).map(([name, cols]) => ({ name, column_count: Number(cols) }));
+const functions = snapshot
+  ? snapshot.functions.map((f) => ({ name: f.name, security_definer: !!f.security_definer }))
+  : read("fns.txt").split(",").map((s) => s.trim()).filter(Boolean).map((s) => ({ name: s.replace(/\*$/, ""), security_definer: s.endsWith("*") }));
+const policies = snapshot
+  ? snapshot.policies.map((p) => ({ table: p.table, name: p.name, command: String(p.command).toLowerCase(),
+      roles: p.roles ?? [], permissive: String(p.permissive ?? "").toLowerCase(), using: p.using ?? null, check: p.check ?? null }))
+  : rows(read("policies.txt")).map(([table, name, command, roles, permissive, using, withCheck]) => ({
+      table, name, command: command.toLowerCase(), roles: (roles ?? "").split("+").filter(Boolean),
+      permissive: (permissive ?? "").toLowerCase(), using: using || null, check: withCheck || null,
+    }));
+const triggers = snapshot
+  ? snapshot.triggers.map((t) => ({ table: t.table, name: t.name, timing: t.timing,
+      events: t.events ?? [], for_each: t.for_each, function: t.function, enabled: !!t.enabled }))
+  : rows(read("triggers.txt")).map(([table, name, timing, events, forEach, fn, enabled]) => ({
+      table, name, timing, events: (events ?? "").split("+").filter(Boolean), for_each: forEach, function: fn, enabled: enabled === "enabled",
+    }));
+const crons = snapshot
+  ? snapshot.crons.map((c) => ({ jobname: c.jobname, schedule: c.schedule, active: !!c.active,
+      calls_edge_function: c.calls_edge_function ?? null, calls_sql_function: c.calls_sql_function ?? null }))
+  : rows(read("crons.txt")).map(([jobname, schedule, active, edge, sql]) => ({
+      jobname, schedule, active: bool(active), calls_edge_function: edge || null, calls_sql_function: sql || null,
+    }));
 
 // ---- provenance: which live objects the repository can explain ---------------------------------------------------------
 const migrations = migrationFiles(ROOT);
@@ -87,7 +127,10 @@ const notDescribedAnywhere = noColumns.filter((n) => !describedByMigrations.incl
 const baseline = {
   schema_version: 1,
   source: "read-only introspection of the live Supabase project; schema only (no rows, no function bodies, no cron command text)",
-  read_at: opt("--read-at", new Date().toISOString().slice(0, 10)),
+  // The snapshot carries the date the database was actually read, in Pacific
+  // time, which is the honest value: a UTC slice here rolls to tomorrow after
+  // ~4pm PT (architecture rule 10).
+  read_at: opt("--read-at", snapshot?.read_at ?? todayLA()),
   last_migration_in_ledger: opt("--ledger-max", null),
   last_migration_in_repo: migrations.at(-1)?.version ?? null,
   counts: {
